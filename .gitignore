@@ -1,2 +1,15 @@
-".env" 
-".env" 
+# Secrets — never commit real keys
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Runtime artifacts (proxy CA + scratch — never commit)
+dream-work/
+dream-proxy/
