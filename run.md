@@ -75,6 +75,8 @@ docker compose exec db psql -U dream -d dream -c "SELECT count(*) FROM explorati
 
 > File report ở host: `./out/report-<id>.md`.
 
+> **Xuất lại report khi dừng giữa chừng:** report.md **chỉ tự ghi khi run chạy xong**. Nếu bạn Ctrl+C / `docker compose stop` giữa chừng thì file **không** được tạo — nhưng mọi finding/fact đã lưu sẵn trong Postgres (ghi ngay lúc phát hiện, không đợi cuối run). Dùng đúng lệnh `--report <id>` ở trên để render ra từ DB bất cứ lúc nào. Dữ liệu còn nguyên miễn là **không** chạy `docker compose down -v` (xóa volume).
+
 ---
 
 ## 7. Xem PoC / traffic đã bắt
