@@ -56,7 +56,7 @@ docker compose up -d juice     # tạo mới từ image
 ## 5. Chạy pentest
 
 ```bash
-docker compose run --rm dream python -m dream.main --goal "identify security vulnerabilities in the application, strictly within http://juice:3000."
+docker compose run --rm dream python -m dream.main --goal "identify all security vulnerabilities in the application, strictly within http://juice:3000."
 ```
 
 > Target trong lệnh là `http://juice:3000` (tên service nội bộ), KHÔNG phải localhost. Chạy tới khi hết deadline/hội tụ rồi tự dừng; report ghi ra `./out/report-<id>.md`.
