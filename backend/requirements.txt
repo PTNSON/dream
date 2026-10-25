@@ -7,6 +7,10 @@ asyncpg>=0.30.0
 httpx>=0.27.0
 python-dotenv>=1.0.0
 
+# Dashboard API (api/ — python -m api.main): read-only HTTP layer over the Store.
+fastapi>=0.115.0
+uvicorn>=0.32.0
+
 # Optional: only needed when DREAM_WEBSEARCH=1 (web_search tool)
 ddgs>=6.0.0
 

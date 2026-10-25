@@ -67,5 +67,26 @@ services:
       - ./backend/schema.sql:/app/schema.sql
     working_dir: /app
 
+  # Read-only dashboard API for the frontend (Next.js on the host).
+  # Code lives in backend/api/ and reuses the dream package (same image as `dream`).
+  #   docker compose up -d api    ->  http://localhost:8000/api/tasks
+  api:
+    build: ./backend
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DREAM_PG_DSN: postgresql://dream:dream@db:5432/dream
+      DREAM_WORKERS: ${DREAM_WORKERS:-3}
+      DREAM_API_PORT: 8000
+    command: ["python", "-m", "api.main"]
+    ports: ["8000:8000"]
+    volumes:
+      # mount source so code changes apply on container restart (no rebuild)
+      - ./backend/dream:/app/dream
+      - ./backend/api:/app/api
+      - ./backend/schema.sql:/app/schema.sql
+    working_dir: /app
+
 volumes:
   pgdata: {}
