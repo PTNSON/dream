@@ -5,6 +5,14 @@ description: Use to inventory a website's API interfaces within authorized scope
 
 # API Recon (frontend interface discovery)
 
+> **ENVIRONMENT NOTE (this deployment):** No headless browser is available and the dynamic
+> browser phase (Phase 3, `preload.js` / `runtime_harvest.js`) is DISABLED. A browser here
+> phones home to CDNs and fails TLS through the recording proxy. Do **static** recon only:
+> run `harvest_static.py` / `spider_mpa.py` / `extract_route_map.py` / `build_perm_tree.py`,
+> fetch the app's `main`/`index-*.js` bundles and any `/api-docs` (Swagger/OpenAPI) with
+> `curl` through the proxy, and parse paths/params from those. Ignore every instruction below
+> that tells you to launch, hook, or mock a browser — treat those phases as satisfied by the
+> static scripts + curl.
 
 With authorization, discover backend APIs (paths, methods, parameters, response bodies), frontend routes and UI triggers (tabs, dialogs, table actions) as completely as possible.
 

@@ -9,4 +9,4 @@ from ..storage import Store
 
 
 def build_goals_agent(store: Store, system: str):
-    return create_react_agent(get_model(), tools.make_goals_tools(store), prompt=system)
+    return create_react_agent(get_model(), tools.harden(tools.make_goals_tools(store)), prompt=system)

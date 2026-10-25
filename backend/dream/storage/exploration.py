@@ -9,6 +9,8 @@ import re
 from typing import Optional
 from urllib.parse import urlparse
 
+from .base import scrub
+
 
 def _asset_host(a: dict) -> str:
     """Extract the host of an asset (for scope matching), per asset type."""
@@ -134,7 +136,7 @@ class ExplorationMixin:
                     "INSERT INTO exploration_nodes(exploration_id, kind, payload, state) "
                     "VALUES($1,'fact',$2,'confirmed') RETURNING id",
                     self.exp_id,
-                    {"summary": summary, "detail": detail, "confidence": confidence, "evidence": evidence},
+                    scrub({"summary": summary, "detail": detail, "confidence": confidence, "evidence": evidence}),
                 )
                 if intent_id:
                     await self._add_edge(con, intent_id, nid, "yields")
@@ -148,7 +150,7 @@ class ExplorationMixin:
                     "INSERT INTO exploration_nodes(exploration_id, kind, payload, state) "
                     "VALUES($1,'finding',$2,'confirmed') RETURNING id",
                     self.exp_id,
-                    {"title": title, "detail": detail, "severity": severity, "poc": poc},
+                    scrub({"title": title, "detail": detail, "severity": severity, "poc": poc}),
                 )
                 if intent_id:
                     await self._add_edge(con, intent_id, nid, "yields")
@@ -200,7 +202,7 @@ class ExplorationMixin:
             await con.execute(
                 "INSERT INTO activity(exploration_id, node_id, worker, kind, summary, detail) "
                 "VALUES($1,$2,$3,$4,$5,$6)",
-                self.exp_id, node_id, worker, kind, summary[:500], detail,
+                self.exp_id, node_id, worker, kind, scrub(summary[:500]), scrub(detail),
             )
 
     async def search_worker_traces(self, query: str, exclude_intent: Optional[int] = None,

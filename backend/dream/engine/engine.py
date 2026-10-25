@@ -120,10 +120,12 @@ class Engine:
         proxy_on = False
         if CONFIG.proxy_enabled:
             try:
-                await proxymod.start_proxy(self.store, CONFIG.proxy_port, CONFIG.proxy_confdir)
+                scope_hosts = await self.store.scope_hosts()
+                await proxymod.start_proxy(self.store, CONFIG.proxy_port, CONFIG.proxy_confdir,
+                                           scope_hosts=scope_hosts)
                 proxy_on = True
-                log.info("[proxy] recording on 127.0.0.1:%d (capturing all tool traffic)",
-                         CONFIG.proxy_port)
+                log.info("[proxy] recording on 127.0.0.1:%d (in-scope hosts: %s)",
+                         CONFIG.proxy_port, scope_hosts or "all")
             except Exception:  # noqa: BLE001 — fall back to tool-layer evidence
                 log.exception("[proxy] failed to start; using tool-layer evidence instead")
         self.notify()  # kick the first planning round

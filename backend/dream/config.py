@@ -43,7 +43,7 @@ class Config:
     # NOT a work budget — matching ScopeWeaver's max_turns=0 (unlimited steps). Work is
     # bounded by the per-intent wall clock (run_timeout_seconds) + settlement instead, so an
     # intent runs to completion ('done') rather than being cut mid-exploration ('exhausted').
-    max_turns: int = int(os.environ.get("DREAM_MAX_TURNS", "300"))
+    max_turns: int = int(os.environ.get("DREAM_MAX_TURNS", "80"))
 
     # Deadline + settlement (ScopeWeaver's budget model: cut by WALL CLOCK, not step count).
     # Whole-task wall-clock budget in seconds (0 = unlimited). On expiry the engine stops
@@ -60,7 +60,7 @@ class Config:
     stagnation_rounds: int = int(os.environ.get("DREAM_STAGNATION_ROUNDS", "4"))
 
     # Compaction: approximate token budget before the pre-model hook trims history.
-    compaction_tokens: int = int(os.environ.get("DREAM_COMPACTION_TOKENS", "60000"))
+    compaction_tokens: int = int(os.environ.get("DREAM_COMPACTION_TOKENS", "30000"))
 
     # Cold-graph digest: how many planner rounds a settled node stays cold before it is
     # eligible to fold; the min batch size to create a digest; the max folded per round.

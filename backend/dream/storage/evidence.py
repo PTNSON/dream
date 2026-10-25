@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from typing import Optional
 
+from .base import scrub
+
 
 class EvidenceMixin:
     async def record_evidence(self, method: str, url: str, status: Optional[int],
@@ -16,7 +18,8 @@ class EvidenceMixin:
             return await con.fetchval(
                 "INSERT INTO evidence(exploration_id, node_id, method, url, status, request, response) "
                 "VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id",
-                self.exp_id, node_id, method, url, status, request, response,
+                self.exp_id, node_id, scrub(method), scrub(url), status,
+                scrub(request), scrub(response),
             )
 
     async def search_evidence(self, query: str, limit: int = 3) -> list[dict]:

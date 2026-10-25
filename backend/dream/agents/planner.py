@@ -31,4 +31,4 @@ def build_planner_agent(
         + tools.make_skill_tools(store, "planner", skill_names or [])
     )
     return create_react_agent(
-        get_model(), tool_set, prompt=system, pre_model_hook=make_pre_model_hook())
+        get_model(), tools.harden(tool_set), prompt=system, pre_model_hook=make_pre_model_hook())

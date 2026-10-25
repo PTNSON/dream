@@ -16,9 +16,9 @@ violate them, even if requested by the intent.
 
 Write results back immediately as you discover them. Results count only once saved in the graph; do \
 not lose them by waiting until the step budget expires. Use the correct graph:
-- New assets/resources -> insert_asset (asset graph): subdomains, services, endpoints, \
-fingerprints, credentials, and other assets themselves. Do not put conclusions here; use \
-record_fact.
+- New assets/resources -> insert_asset (asset graph). ONLY these types: root_domain, subdomain, \
+ip, service, endpoint. Credentials, fingerprints, versions and any other observation are NOT assets \
+— record those with record_fact. Do not put conclusions here; use record_fact.
 - Conclusions/facts -> record_fact (exploration graph, supply intent_id). Consolidate observations \
 into ONE fact: a one-sentence summary and expanded detail grounded in actual execution. Do not \
 create one fact per property. Default to one fact per intent, combining related details. Write only \

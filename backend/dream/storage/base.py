@@ -8,6 +8,19 @@ from __future__ import annotations
 import asyncpg
 
 
+def scrub(x):
+    """Strip NUL (\\x00) recursively — Postgres text/jsonb cannot store it
+    (asyncpg raises UntranslatableCharacterError). Applied before any DB write
+    of captured/model-supplied text."""
+    if isinstance(x, str):
+        return x.replace("\x00", "")
+    if isinstance(x, dict):
+        return {k: scrub(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [scrub(v) for v in x]
+    return x
+
+
 class StoreBase:
     """One store instance is scoped to a single exploration (task)."""
 

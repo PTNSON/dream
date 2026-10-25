@@ -41,7 +41,7 @@ def build_worker_agent(
     )
     return create_react_agent(
         get_model(),
-        tool_set,
+        tools.harden(tool_set),
         prompt=system_prompt,  # role + constraints + pinned intent mandate
         checkpointer=get_checkpointer(),
         pre_model_hook=make_pre_model_hook(drain_steer),

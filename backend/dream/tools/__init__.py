@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+from ._harden import harden
 from .domain import default_domain_tools
 from .fs import make_fs_tools
 from .goals import make_goals_tools
@@ -18,6 +19,7 @@ from .skill import make_skill_tools
 from .web import make_web_tools
 
 __all__ = [
+    "harden",
     "make_goals_tools",
     "make_planner_tools",
     "make_worker_graph_tools",

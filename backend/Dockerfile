@@ -7,18 +7,13 @@ ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     DEBIAN_FRONTEND=noninteractive
 
-# --- system + recon toolchain (apt) + Node 20 (for api-recon's headless harvester) ---
+# --- system + recon toolchain (apt). No browser/Node: api-recon runs static Python
+#     scripts + curl through the proxy (a headless browser phones home to CDNs and fails
+#     TLS through the MITM proxy — see skills/api-recon/SKILL.md). ---
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates curl wget git jq unzip ripgrep \
         dnsutils iputils-ping netcat-openbsd whois nmap \
-        chromium \
-    && curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
-    && apt-get install -y --no-install-recommends nodejs \
     && apt-get clean && rm -rf /var/lib/apt/lists/*
-
-# puppeteer-core (runtime_harvest.js) should use the apt chromium, not download its own.
-ENV PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium \
-    PUPPETEER_SKIP_DOWNLOAD=1
 
 WORKDIR /app
 
@@ -26,10 +21,6 @@ WORKDIR /app
 #     only the stdlib; requests is added for ad-hoc scripts the agent may write. ---
 COPY requirements.txt ./
 RUN pip install -r requirements.txt && pip install requests
-
-# --- api-recon Node deps (optional headless harvester); tolerate offline build ---
-COPY skills/api-recon/scripts/package*.json /app/skills/api-recon/scripts/
-RUN cd /app/skills/api-recon/scripts && (npm install --omit=dev || echo "npm deps skipped")
 
 # --- application ---
 COPY . /app

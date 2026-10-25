@@ -20,7 +20,7 @@ def build_retester_agent(store: Store, finding_id: int, domain_tools: list, work
     )
     return create_react_agent(
         get_model(),
-        tool_set,
+        tools.harden(tool_set),
         prompt=system,
         checkpointer=get_checkpointer(),
         pre_model_hook=make_pre_model_hook(),

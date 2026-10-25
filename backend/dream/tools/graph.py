@@ -14,6 +14,8 @@ from langchain_core.tools import StructuredTool
 from ..llm import get_model
 from ..storage import Store
 
+_ASSET_TYPES = {"root_domain", "subdomain", "ip", "service", "endpoint"}
+
 _SIDE_SYSTEM = (
     "You answer ONE focused sub-question for a testing worker, concisely and factually. "
     "You have no tools and no access to the task graph; rely on general knowledge. "
@@ -106,6 +108,10 @@ def make_worker_graph_tools(store: Store, intent_id: int, worker: str,
                             on_finding: Optional[Callable[[str], None]] = None) -> list:
     async def insert_asset(type: str, payload: dict) -> str:
         """type is one of root_domain|subdomain|ip|service|endpoint."""
+        if type not in _ASSET_TYPES:
+            return (f"[rejected] '{type}' is not a valid asset type. Use one of "
+                    f"{sorted(_ASSET_TYPES)}. For credentials/versions/fingerprints/other "
+                    "observations use record_fact instead.")
         aid = await store.insert_asset(type, payload, owner_node=intent_id)
         return f"asset #{aid} ({type}) saved"
 
