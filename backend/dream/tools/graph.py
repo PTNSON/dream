@@ -80,7 +80,7 @@ def make_planner_tools(
         StructuredTool.from_function(coroutine=expand_digest, name="expand_digest",
             description="Expand a cold-node digest (from graph_overview.digests) to its members."),
         StructuredTool.from_function(coroutine=list_assets, name="list_assets",
-            description="List in-scope assets from the global asset graph."),
+            description="List assets THIS task has discovered (scoped to this task)."),
     ]
 
     # Control over running workers (wired by the engine). Omitted if unavailable.

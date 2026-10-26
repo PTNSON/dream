@@ -99,11 +99,18 @@ class AssetMixin:
         return aid
 
     async def list_assets(self, limit: int = 50) -> list[dict]:
+        """Assets THIS task discovered (anchored by its nodes). The assets table is globally
+        shared across tasks, but a task only sees what it touched — scoped via
+        exploration_anchors to self.exp_id, so other tasks' assets never leak in."""
         async with self.pool.acquire() as con:
             rows = await con.fetch(
-                "SELECT id, type, key, payload FROM assets "
-                "ORDER BY last_seen DESC LIMIT $1", limit)
-        return [dict(r) for r in rows]
+                "SELECT DISTINCT a.id, a.type, a.key, a.payload, a.last_seen "
+                "FROM exploration_anchors ea "
+                "JOIN exploration_nodes n ON n.id=ea.node_id AND n.exploration_id=$1 "
+                "JOIN assets a ON a.id=ea.asset_id "
+                "ORDER BY a.last_seen DESC LIMIT $2", self.exp_id, limit)
+        return [{"id": r["id"], "type": r["type"], "key": r["key"], "payload": r["payload"]}
+                for r in rows]
 
     async def asset_children(self, asset_id: int) -> list[dict]:
         async with self.pool.acquire() as con:

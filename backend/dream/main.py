@@ -15,7 +15,9 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import re
 import sys
+from urllib.parse import urlparse
 
 from langchain_core.messages import HumanMessage
 
@@ -45,6 +47,31 @@ def _install_command_approver() -> None:
         "command tool ENABLED (mode=approve): each shell command needs your console OK")
 
 
+_URL_RE = re.compile(r"https?://[^\s/$.?#][^\s]*", re.IGNORECASE)
+_HOSTPORT_RE = re.compile(r"\b([a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?):\d{1,5}\b")
+_IP_RE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
+
+
+def _derive_scope_targets(text: str) -> list[tuple[str, str]]:
+    """Best-effort scope from the objective text: (kind, value) for each host explicitly
+    named as a URL, else as a host:port token. Never guesses unmentioned domains — used ONLY
+    as a fallback when the goals agent registered no scope at all."""
+    hosts: list[str] = []
+    for url in _URL_RE.findall(text):
+        h = (urlparse(url).hostname or "").strip().lower()
+        if h:
+            hosts.append(h)
+    if not hosts:  # only trust bare host:port tokens when no explicit URL was found
+        hosts = [h.strip().lower() for h in _HOSTPORT_RE.findall(text)]
+    out: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for h in hosts:
+        if h and h not in seen:
+            seen.add(h)
+            out.append(("ip" if _IP_RE.match(h) else "subdomain", h))
+    return out
+
+
 async def _decompose(store: Store, goal: str, desc: str) -> None:
     agent = agents.build_goals_agent(store, prompts.GOALS_SYSTEM)
     user = f"Task objective:\n{goal}"
@@ -55,8 +82,24 @@ async def _decompose(store: Store, goal: str, desc: str) -> None:
         await agent.ainvoke({"messages": [HumanMessage(user)]}, config={"recursion_limit": 8})
     except Exception:  # noqa: BLE001
         logging.getLogger("dream").exception("goal decomposition failed")
+    log = logging.getLogger("dream")
     if not await store.has_open_goal():  # fallback so goal nodes always exist
         await store.add_goal(goal)
+    # Scope fallback: if the goals agent registered no authorized scope, the tool-layer scope
+    # guard would be silently OPEN (any host allowed — see tools/web.py _in_scope). Derive
+    # scope from hosts named in the objective so a scope-extraction failure does not drop the
+    # leash entirely. Conservative auto-scope beats no scope at all.
+    if not await store.scope_hosts():
+        targets = _derive_scope_targets(f"{goal}\n{desc}")
+        for kind, value in targets:
+            await store.add_task_scope(
+                kind, value, reason="auto-derived from objective (goals agent set no scope)")
+        if targets:
+            log.warning("no scope from goals agent; auto-derived scope from objective: %s",
+                        [v for _, v in targets])
+        else:
+            log.warning("no scope registered and none derivable from objective; the tool-layer "
+                        "scope guard is OPEN for this task")
 
 
 async def _summary(store: Store) -> str:

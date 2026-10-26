@@ -10,11 +10,25 @@ CREATE TABLE IF NOT EXISTS explorations (
     goal        TEXT NOT NULL,
     description TEXT,
     status      TEXT NOT NULL DEFAULT 'open'
-                  CHECK (status IN ('open','achieved','failed')),
+                  -- achieved=all goals met; failed=error/abandoned; timeout=wall-clock
+                  -- deadline hit with goals unmet; stalled=stagnation guard (no new
+                  -- findings/facts for N rounds while idle) with goals unmet.
+                  CHECK (status IN ('open','achieved','failed','timeout','stalled')),
     round_no    BIGINT NOT NULL DEFAULT 0,          -- planner round counter
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+-- existing installs: widen the status check to allow timeout/stalled.
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_constraint
+               WHERE conrelid='explorations'::regclass AND conname='explorations_status_check'
+                 AND pg_get_constraintdef(oid) NOT LIKE '%timeout%') THEN
+        ALTER TABLE explorations DROP CONSTRAINT explorations_status_check;
+        ALTER TABLE explorations ADD CONSTRAINT explorations_status_check
+            CHECK (status IN ('open','achieved','failed','timeout','stalled'));
+    END IF;
+END $$;
 
 CREATE TABLE IF NOT EXISTS exploration_nodes (
     id             BIGSERIAL PRIMARY KEY,

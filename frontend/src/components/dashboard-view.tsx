@@ -9,13 +9,17 @@ import { CoveragePanel } from "@/components/coverage-panel";
 import { TaskSelector } from "@/components/task-selector";
 import { Badge } from "@/components/ui/badge";
 
+const STATUS_TONES: Record<string, string> = {
+  achieved: "bg-emerald-500/15 text-emerald-400",
+  running: "bg-sky-500/15 text-sky-400",
+  open: "bg-sky-500/15 text-sky-400",
+  timeout: "bg-amber-500/15 text-amber-400",
+  stalled: "bg-amber-500/15 text-amber-400",
+  failed: "bg-rose-500/15 text-rose-400",
+};
+
 function StatusBadge({ status }: { status: string }) {
-  const tone =
-    status === "achieved"
-      ? "bg-emerald-500/15 text-emerald-400"
-      : status === "running" || status === "open"
-        ? "bg-sky-500/15 text-sky-400"
-        : "bg-slate-500/15 text-slate-300";
+  const tone = STATUS_TONES[status] ?? "bg-slate-500/15 text-slate-300";
   return (
     <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${tone}`}>{status}</span>
   );

@@ -185,16 +185,25 @@ class Engine:
         if self._stop.is_set():
             return
         self._settling = True
-        log.info("[deadline] reached -> settling (stop dispatch, drain workers)")
+        # Ask every running worker to wrap up: on its next model step the pre-model hook
+        # delivers this steer, so the worker saves unsaved results and stops on its own,
+        # instead of being hard-cancelled with results still in flight (ScopeWeaver does the
+        # same at task deadline). Stragglers still get cancelled after the drain window.
+        for iid in list(self._work.keys()):
+            self._steer.setdefault(iid, []).append(prompts.SETTLE_WRAPUP)
+        log.info("[deadline] reached -> settling (%d worker(s) asked to wrap up)",
+                 len(self._work))
         self.notify()  # final planner round (wrap-up)
-        for _ in range(60):          # give running workers time to settle
+        for _ in range(60):          # give running workers time to wrap up + settle
             if not self._work:
                 break
             await asyncio.sleep(1.0)
         for task in list(self._work.values()):
             task.cancel()
         if (await self.store.status()) == "open":
-            final = "achieved" if not await self.store.has_open_goal() else "failed"
+            # Reaching the wall-clock deadline with goals unmet is a timeout, not a plain
+            # failure — keep them distinct so a report does not read as a hard failure.
+            final = "achieved" if not await self.store.has_open_goal() else "timeout"
             await self.store.set_status(final)
             log.info("[deadline] task %s finalized as %s", self.store.exp_id, final)
         self._stop.set()
@@ -241,19 +250,25 @@ class Engine:
         self._triggers = []
         overview = await self.store.graph_overview()
 
-        # Stagnation guard: if no new finding/fact for N rounds, the run is churning
-        # (re-dispatching exhausted directions) — stop before burning the whole deadline.
+        # Stagnation guard: if the run has produced results and then goes N rounds with no
+        # new finding/fact AND no worker still in-flight, it is churning (re-dispatching
+        # exhausted directions) — stop before burning the whole deadline. Only counts once
+        # progress>0 (so a slow/early task is not killed before it produces anything) and
+        # only when running_intents is empty (so in-flight work is never cut mid-run).
         if CONFIG.stagnation_rounds > 0 and not self._settling:
             facts_n = sum((overview["counts"].get("fact") or {}).values())
             progress = overview["findings_total"] + facts_n
-            if 0 <= self._progress >= progress:
-                self._stagnant += 1
-            else:
-                self._stagnant = 0
+            running = len(overview.get("running_intents") or [])
+            if progress > self._progress:
+                self._stagnant = 0                       # made progress -> reset
+            elif progress > 0 and running == 0:
+                self._stagnant += 1                      # produced before, now idle + flat
+            # else: nothing yet (progress==0) or work still running -> do not count
             self._progress = progress
             if self._stagnant >= CONFIG.stagnation_rounds:
-                await self.store.set_status("achieved")
-                log.info("task %s stopped: no new findings/facts for %d rounds (stagnation)",
+                # goals are still open here (checked above), so this is 'stalled', not success
+                await self.store.set_status("stalled")
+                log.info("task %s stopped: no new findings/facts for %d idle rounds (stalled)",
                          self.store.exp_id, self._stagnant)
                 return
 

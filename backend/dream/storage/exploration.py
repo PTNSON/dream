@@ -281,7 +281,12 @@ class ExplorationMixin:
             findings_total = await con.fetchval(
                 "SELECT count(*) FROM exploration_nodes "
                 "WHERE exploration_id=$1 AND kind='finding'", self.exp_id)
-            assets_total = await con.fetchval("SELECT count(*) FROM assets")
+            # Per-task: assets THIS task touched (anchored by its nodes), not the whole
+            # globally-shared asset table.
+            assets_total = await con.fetchval(
+                "SELECT count(DISTINCT ea.asset_id) FROM exploration_anchors ea "
+                "JOIN exploration_nodes n ON n.id=ea.node_id AND n.exploration_id=$1",
+                self.exp_id)
             cov = await self._coverage(con)
         return {
             "goal": goal, "counts": counts, "goals": goals,
@@ -294,10 +299,12 @@ class ExplorationMixin:
         }
 
     async def _coverage(self, con) -> dict:
-        """Coverage = discovered assets whose host is in scope (denominator), of which the
-        ones anchored by an intent/fact/finding are 'tested'. A scope host matches itself and
-        any subdomain of it (suffix), so authorizing a root domain covers all its subdomains —
-        the same shape as ScopeWeaver's 'assets matching a scope rule'."""
+        """Per-task coverage. Denominator = in-scope assets THIS task actually targeted
+        (anchored by its intent/fact/finding nodes); 'tested' = those it concluded on
+        (anchored by a fact/finding). Scoped via exploration_anchors to THIS exploration,
+        so the globally-shared asset table does NOT pollute the denominator with assets
+        other tasks discovered against the same host. A scope host matches itself and any
+        subdomain (suffix match)."""
         scope_rows = await con.fetch(
             "SELECT a.type, a.key, a.payload FROM task_scope ts "
             "JOIN assets a ON a.id=ts.asset_id WHERE ts.exploration_id=$1", self.exp_id)
@@ -308,14 +315,17 @@ class ExplorationMixin:
         def _in_scope(host: str) -> bool:
             return bool(host) and any(host == s or host.endswith("." + s) for s in scope_hosts)
 
-        assets = await con.fetch("SELECT id, type, key, payload FROM assets")
-        anchored = await con.fetch(
-            "SELECT DISTINCT ea.asset_id FROM exploration_anchors ea "
+        # Only assets anchored by THIS task's nodes — not the whole shared asset table.
+        rows = await con.fetch(
+            "SELECT a.id, a.type, a.key, a.payload, "
+            "       bool_or(n.kind IN ('fact','finding')) AS concluded "
+            "FROM exploration_anchors ea "
             "JOIN exploration_nodes n ON n.id=ea.node_id AND n.exploration_id=$1 "
-            "WHERE n.kind IN ('intent','fact','finding')", self.exp_id)
-        anchored_ids = {r["asset_id"] for r in anchored}
-        denom = [a for a in assets if _in_scope(_asset_host(dict(a)))]
+            "     AND n.kind IN ('intent','fact','finding') "
+            "JOIN assets a ON a.id=ea.asset_id "
+            "GROUP BY a.id, a.type, a.key, a.payload", self.exp_id)
+        denom = [r for r in rows if _in_scope(_asset_host(dict(r)))]
         in_scope_n = len(denom)
-        tested_n = sum(1 for a in denom if a["id"] in anchored_ids)
+        tested_n = sum(1 for r in denom if r["concluded"])
         pct = round(tested_n / in_scope_n * 100, 1) if in_scope_n else 0.0
         return {"in_scope": in_scope_n, "tested": tested_n, "pct": pct}

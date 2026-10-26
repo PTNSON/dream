@@ -52,8 +52,15 @@ class ReportMixin:
                 "source_intent": (src or {}).get("payload", {}).get("summary") if src else None,
             })
 
+        # Per-task: only assets THIS task touched (anchored by its nodes), not the whole
+        # globally-shared asset table.
+        async with self.pool.acquire() as con:
+            asset_rows = await con.fetch(
+                "SELECT DISTINCT a.id, a.type, a.key, a.payload FROM exploration_anchors ea "
+                "JOIN exploration_nodes n ON n.id=ea.node_id AND n.exploration_id=$1 "
+                "JOIN assets a ON a.id=ea.asset_id ORDER BY a.id", self.exp_id)
         assets = []
-        for a in await self.list_assets(1000):
+        for a in asset_rows:
             assets.append({
                 "id": a["id"], "type": a["type"], "key": a["key"],
                 "parents": await self._asset_parents(a["id"]),
