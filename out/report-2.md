@@ -9,6 +9,8 @@
 
 ## Objectives
 
+abc
+
 - [ ] Perform a full web application penetration test of http://juice:3000: discover and confirm as many vulnerabilities as possible across all classes (injection, broken authentication, broken access control, XSS, SSRF, sensitive data exposure, misconfiguration, business-logic flaws).
 
 ## Findings
