@@ -1,4 +1,6 @@
-# Dream
+# D.R.E.A.M
+
+> **Dynamic Reconnaissance and Exploitation with Autonomous Multi-agents**
 
 A **two-graph + planner/worker + event-driven engine** agent architecture for authorized
 security testing, built in Python on LangGraph.
@@ -40,45 +42,10 @@ The asset graph is more than a flat table: code computes the **dedup key** and t
 `coverage {in_scope, tested, pct}` so the planner can use coverage as a floor in its
 acceptance checks.
 
-## Run (Docker lab — recommended)
-
-The image bundles the toolchain (Python, Node 20, Chromium, nmap/curl/ripgrep/…) so the
-worker's `run_command` and the api-recon scripts work out of the box, and everything runs
-**isolated in a container**. The compose file also starts an intentionally-vulnerable target
-(OWASP Juice Shop) for authorized practice.
-
-```bash
-cd dream                              # project root (holds docker-compose.yml)
-cp .env.example .env                  # set ANTHROPIC_API_KEY (or OPENAI_API_KEY) + DREAM_MODEL
-docker compose up -d db juice         # Postgres + the lab target
-docker compose build dream            # builds the backend image (./backend)
-docker compose run --rm dream \
-    python -m dream.main --goal "Find SQL injection in http://juice:3000" \
-                         --desc "Only test juice:3000; isolated lab."
-# report lands in ./out/report-<id>.md
-```
-
-> Only ever point Dream at targets you own or are authorized to test.
-
-## Run (local, no Docker)
-
-```bash
-cd dream/backend                                    # the Python backend lives here
-python -m venv .venv && . .venv/bin/activate        # or .venv\Scripts\activate on Windows
-pip install -r requirements.txt
-createdb dream                                      # Postgres must be running
-cp ../.env .env   # or set env vars                 # DREAM_MODEL + API key + DSN
-python -m dream.main --goal "Review security headers of https://example.com" \
-                     --desc "Only test example.com; passive checks only."
-```
-
-The engine runs the planner loop + worker pool until the goal is met, then prints the facts and
-findings and writes a full report.
-
 ## Layout
 
 Top level separates the backend from the (future) frontend; the backend is split into
-packages so each layer grows by *adding a file*, not editing a monolith (one concern per file).
+packages so each layer grows by _adding a file_, not editing a monolith (one concern per file).
 
 ```
 dream/                        project root
@@ -114,14 +81,6 @@ dream/                        project root
     engine/               asyncio engine: planner loop + worker pool + atomic claim
 ```
 
-### How to add a tool later
-
-- **Domain tool** (what a worker can do): create `dream/tools/domain/<name>.py` exposing
-  `def tools() -> list:`, then add the module to `_MODULES` in `dream/tools/domain/__init__.py`.
-  Nothing else changes — every worker picks it up.
-- **Graph/control tool** (planner or worker): add a factory function in `dream/tools/graph.py`.
-- **A whole new agent**: add `dream/agents/<name>.py` + its prompt in `dream/prompts/<name>.py`.
-
 ## Core loop fidelity
 
 The planner→intent→queue→claim→writeback→wake loop, including:
@@ -134,34 +93,34 @@ The planner→intent→queue→claim→writeback→wake loop, including:
 
 ## Support subsystems (now implemented)
 
-| Subsystem | Where | Notes |
-| --- | --- | --- |
-| Deadline + settlement | `engine/engine.py` (`_deadline_coordinator`, `_settle`) + `prompts.SETTLE_WRAPUP` | per-intent timeout & task deadline force a wrap-up turn that saves facts before cutting |
-| Compaction | `agents/_shared.py` `make_pre_model_hook` | trims sent-to-model history to `DREAM_COMPACTION_TOKENS` via `llm_input_messages` |
-| Pinned worker mandate | `engine.py` `_worker_system` | the intent lives in the SYSTEM prompt (never compacted); only the degradable overview rides in the user message |
-| Output spill (not truncate) | `tools/_spill.py` | large `run_command` / `http_request` output is saved to `cmd-output/` and the model gets a head + `read_file` pointer |
-| Cold-graph digest | `storage/coldgraph.py`; `engine.py` per-round `cold_maintain`; `expand_digest` tool | settled nodes go cold, then fold into a `digest` node; `graph_overview` shows the digest instead of the individual nodes, keeping planner context small as the graph grows |
-| LLM failover / retry | `llm.py` | `.with_retry()` + `.with_fallbacks()` over `DREAM_MODEL_FALLBACKS` |
-| Recording MITM proxy | `proxy.py` (mitmproxy) + `storage/evidence.py` | captures ALL tool traffic (run_command/curl/sqlmap + http_request) as evidence; subprocesses inherit HTTP(S)_PROXY + the proxy CA. Off → falls back to tool-layer evidence. |
-| Editable prompts | `storage/prompts.py` (`agent_prompts`) | planner/worker/goals/retester prompts live in the DB (seeded from the code constants); tune at runtime with `set_prompt`, no recompile |
-| Retester | `agents/retester.py`, `tools/retest.py`; `main.py --retest <id> --task <exp>` | re-verifies a finding → reproducible / fixed / cannot_confirm |
-| Side-questions | `tools/graph.py` `ask_side_question` | answers a sub-question in a separate one-shot context |
-| Report / export | `storage/report.py` + `report.py`; auto-written after a run; `main.py --report <exp> --format md\|json [--out f]` | goals, findings (evidence + retests + lineage), facts, assets (hierarchy), coverage |
+| Subsystem                   | Where                                                                                                             | Notes                                                                                                                                                                        |
+| --------------------------- | ----------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Deadline + settlement       | `engine/engine.py` (`_deadline_coordinator`, `_settle`) + `prompts.SETTLE_WRAPUP`                                 | per-intent timeout & task deadline force a wrap-up turn that saves facts before cutting                                                                                      |
+| Compaction                  | `agents/_shared.py` `make_pre_model_hook`                                                                         | trims sent-to-model history to `DREAM_COMPACTION_TOKENS` via `llm_input_messages`                                                                                            |
+| Pinned worker mandate       | `engine.py` `_worker_system`                                                                                      | the intent lives in the SYSTEM prompt (never compacted); only the degradable overview rides in the user message                                                              |
+| Output spill (not truncate) | `tools/_spill.py`                                                                                                 | large `run_command` / `http_request` output is saved to `cmd-output/` and the model gets a head + `read_file` pointer                                                        |
+| Cold-graph digest           | `storage/coldgraph.py`; `engine.py` per-round `cold_maintain`; `expand_digest` tool                               | settled nodes go cold, then fold into a `digest` node; `graph_overview` shows the digest instead of the individual nodes, keeping planner context small as the graph grows   |
+| LLM failover / retry        | `llm.py`                                                                                                          | `.with_retry()` + `.with_fallbacks()` over `DREAM_MODEL_FALLBACKS`                                                                                                           |
+| Recording MITM proxy        | `proxy.py` (mitmproxy) + `storage/evidence.py`                                                                    | captures ALL tool traffic (run_command/curl/sqlmap + http_request) as evidence; subprocesses inherit HTTP(S)\_PROXY + the proxy CA. Off → falls back to tool-layer evidence. |
+| Editable prompts            | `storage/prompts.py` (`agent_prompts`)                                                                            | planner/worker/goals/retester prompts live in the DB (seeded from the code constants); tune at runtime with `set_prompt`, no recompile                                       |
+| Retester                    | `agents/retester.py`, `tools/retest.py`; `main.py --retest <id> --task <exp>`                                     | re-verifies a finding → reproducible / fixed / cannot_confirm                                                                                                                |
+| Side-questions              | `tools/graph.py` `ask_side_question`                                                                              | answers a sub-question in a separate one-shot context                                                                                                                        |
+| Report / export             | `storage/report.py` + `report.py`; auto-written after a run; `main.py --report <exp> --format md\|json [--out f]` | goals, findings (evidence + retests + lineage), facts, assets (hierarchy), coverage                                                                                          |
 
 ## Agent toolset
 
 Besides the graph-interaction tools, every agent gets a set of generic capability
 tools (filesystem + shell + web fetch), wired per run to a confined working directory:
 
-| Tool | File | Worker | Planner | Notes |
-| --- | --- | :-: | :-: | --- |
-| `read_file` / `write_file` / `edit_file` / `list_dir` | `tools/fs.py` | ✅ | ✅ | paths confined to the working dir |
-| `glob_search` / `grep_search` | `tools/fs.py` | — | ✅ | planner only |
-| `run_command` (Bash) | `tools/shell.py` | ✅ | ✅ | **enabled by default**, guard-gated |
-| `sleep` | `tools/shell.py` | ✅ | ✅ | |
-| `http_request` / `web_fetch` | `tools/web.py` | ✅ | ✅ | full response body; **scope-checked**; recorded as evidence |
-| `web_search` | `tools/web.py` | opt | opt | off by default (`DREAM_WEBSEARCH=1`, needs `ddgs`) |
-| `skill` (meta-tool) | `tools/skill.py` | ✅ | opt | lists/loads on-disk skills visible to the agent |
+| Tool                                                  | File             | Worker | Planner | Notes                                                       |
+| ----------------------------------------------------- | ---------------- | :----: | :-----: | ----------------------------------------------------------- |
+| `read_file` / `write_file` / `edit_file` / `list_dir` | `tools/fs.py`    |   ✅   |   ✅    | paths confined to the working dir                           |
+| `glob_search` / `grep_search`                         | `tools/fs.py`    |   —    |   ✅    | planner only                                                |
+| `run_command` (Bash)                                  | `tools/shell.py` |   ✅   |   ✅    | **enabled by default**, guard-gated                         |
+| `sleep`                                               | `tools/shell.py` |   ✅   |   ✅    |                                                             |
+| `http_request` / `web_fetch`                          | `tools/web.py`   |   ✅   |   ✅    | full response body; **scope-checked**; recorded as evidence |
+| `web_search`                                          | `tools/web.py`   |  opt   |   opt   | off by default (`DREAM_WEBSEARCH=1`, needs `ddgs`)          |
+| `skill` (meta-tool)                                   | `tools/skill.py` |   ✅   |   opt   | lists/loads on-disk skills visible to the agent             |
 
 ### Skills
 
@@ -193,14 +152,3 @@ default**, and every command passes the **Guard** first:
 
 > This is a safety gate, not a sandbox. Run the whole system in a container/VM and target
 > only systems you own or are explicitly authorized to test.
-
-## Still deferred
-
-The experimental `noa` context engine, an LLM-health metrics dashboard, a mainagent (operator
-chat to add goals/hints mid-run), per-intent proxy-flow correlation (flows are recorded at task
-scope), and a web UI.
-
-> Cold-graph simplification: a node is cooled once it is settled (terminal intent / confirmed
-> fact), rather than via a precise "no live downstream branch" analysis, and the
-> digest body is code-built rather than LLM-summarized. Folding only compresses the overview —
-> nodes and their lineage edges remain, so references and `expand_digest` still work.
