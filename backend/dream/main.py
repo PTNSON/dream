@@ -17,7 +17,6 @@ import asyncio
 import logging
 import re
 import sys
-from urllib.parse import urlparse
 
 from langchain_core.messages import HumanMessage
 
@@ -25,7 +24,9 @@ from . import agents, prompts, report
 from .config import CONFIG
 from .engine import Engine
 from .guard import get_guard
+from .reporter import synthesize_finding_report
 from .storage import Store, create_pool
+from .scope import ScopeRule
 from .tools import default_domain_tools
 
 
@@ -48,28 +49,28 @@ def _install_command_approver() -> None:
 
 
 _URL_RE = re.compile(r"https?://[^\s/$.?#][^\s]*", re.IGNORECASE)
-_HOSTPORT_RE = re.compile(r"\b([a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?):\d{1,5}\b")
-_IP_RE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
+_HOSTPORT_RE = re.compile(r"(?<![\w./])(\[[a-fA-F0-9:]+\]|[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?):(\d{1,5})\b")
 
 
 def _derive_scope_targets(text: str) -> list[tuple[str, str]]:
     """Best-effort scope from the objective text: (kind, value) for each host explicitly
     named as a URL, else as a host:port token. Never guesses unmentioned domains — used ONLY
     as a fallback when the goals agent registered no scope at all."""
-    hosts: list[str] = []
-    for url in _URL_RE.findall(text):
-        h = (urlparse(url).hostname or "").strip().lower()
-        if h:
-            hosts.append(h)
-    if not hosts:  # only trust bare host:port tokens when no explicit URL was found
-        hosts = [h.strip().lower() for h in _HOSTPORT_RE.findall(text)]
     out: list[tuple[str, str]] = []
-    seen: set[str] = set()
-    for h in hosts:
-        if h and h not in seen:
-            seen.add(h)
-            out.append(("ip" if _IP_RE.match(h) else "subdomain", h))
-    return out
+    for url in _URL_RE.findall(text):
+        try:
+            rule = ScopeRule.parse("url", url.rstrip(".,;!)\"'`"))
+            out.append((rule.kind, rule.value))
+        except ValueError:
+            pass
+    if not out:  # Only bare host:port tokens when no valid explicit URL was found.
+        for host, port in _HOSTPORT_RE.findall(text):
+            try:
+                rule = ScopeRule.parse("host_port", f"{host}:{port}")
+                out.append((rule.kind, rule.value))
+            except ValueError:
+                pass
+    return list(dict.fromkeys(out))
 
 
 async def _decompose(store: Store, goal: str, desc: str) -> None:
@@ -79,16 +80,16 @@ async def _decompose(store: Store, goal: str, desc: str) -> None:
         user += ("\n\nTask description (background that may include target scope or engagement "
                  f"instructions; do not invent unmentioned details):\n{desc}")
     try:
-        await agent.ainvoke({"messages": [HumanMessage(user)]}, config={"recursion_limit": 8})
+        async with asyncio.timeout(CONFIG.planner_timeout_seconds):
+            await agent.ainvoke({"messages": [HumanMessage(user)]}, config={"recursion_limit": 8})
+    except asyncio.TimeoutError:
+        logging.getLogger("dream").warning("goal decomposition timed out; keeping saved goals/scope or using fallback")
     except Exception:  # noqa: BLE001
         logging.getLogger("dream").exception("goal decomposition failed")
     log = logging.getLogger("dream")
     if not await store.has_open_goal():  # fallback so goal nodes always exist
         await store.add_goal(goal)
-    # Scope fallback: if the goals agent registered no authorized scope, the tool-layer scope
-    # guard would be silently OPEN (any host allowed — see tools/web.py _in_scope). Derive
-    # scope from hosts named in the objective so a scope-extraction failure does not drop the
-    # leash entirely. Conservative auto-scope beats no scope at all.
+    # Keep explicit URL origins/ports if scope extraction failed. No scope now blocks HTTP.
     if not await store.scope_hosts():
         targets = _derive_scope_targets(f"{goal}\n{desc}")
         for kind, value in targets:
@@ -98,8 +99,7 @@ async def _decompose(store: Store, goal: str, desc: str) -> None:
             log.warning("no scope from goals agent; auto-derived scope from objective: %s",
                         [v for _, v in targets])
         else:
-            log.warning("no scope registered and none derivable from objective; the tool-layer "
-                        "scope guard is OPEN for this task")
+            log.warning("no scope registered and none derivable from objective; HTTP requests are blocked")
 
 
 async def _summary(store: Store) -> str:
@@ -136,17 +136,44 @@ async def amain() -> None:
                     help="re-verify one finding instead of running a new task")
     ap.add_argument("--report", type=int, metavar="EXP_ID",
                     help="export a report for an existing exploration id, then exit")
+    ap.add_argument("--report-findings", type=int, metavar="EXP_ID",
+                    help="synthesize and save Markdown reports for all confirmed findings in a task")
     ap.add_argument("--format", choices=["md", "json"], default="md", help="report format")
     ap.add_argument("--out", help="write the report to this file instead of stdout")
     args = ap.parse_args()
+    if args.report_findings is not None and (args.report is not None or args.retest is not None or args.goal):
+        ap.error("use --report-findings separately from --goal, --retest, or --report")
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     log = logging.getLogger("dream")
 
     pool = await create_pool(CONFIG.pg_dsn)
     try:
+        if args.report_findings is not None:
+            store = Store(pool, args.report_findings)
+            if await store.status() is None:
+                ap.error(f"task #{args.report_findings} not found")
+            finding_ids = await store.confirmed_finding_ids()
+            failed = []
+            for fid in finding_ids:
+                try:
+                    await synthesize_finding_report(store, fid)
+                    log.info("saved report for finding #%d", fid)
+                except Exception:  # finish other findings; make partial failures visible
+                    failed.append(fid)
+                    log.exception("report synthesis failed for finding #%d", fid)
+            print(f"Saved reports: {len(finding_ids) - len(failed)}/{len(finding_ids)} "
+                  f"confirmed findings in task #{store.exp_id}")
+            if failed:
+                print(f"Failed finding IDs: {', '.join(map(str, failed))}", file=sys.stderr)
+                raise SystemExit(1)
+            return
+
         if args.report is not None:
-            data = await Store(pool, args.report).report_data()
+            store = Store(pool, args.report)
+            if await store.status() is None:
+                ap.error(f"task #{args.report} not found")
+            data = await store.report_data()
             text = report.render(data, args.format)
             if args.out:
                 with open(args.out, "w", encoding="utf-8") as fh:

@@ -8,10 +8,15 @@ from __future__ import annotations
 
 import functools
 
+from ..execution import tool_block_reason
+
 
 def _wrap(coro, name: str):
     @functools.wraps(coro)
     async def wrapped(*args, **kwargs):
+        blocked = tool_block_reason(name)
+        if blocked:
+            return f"[blocked] {blocked}"
         try:
             return await coro(*args, **kwargs)
         except Exception as e:  # noqa: BLE001 — turn any failure into a tool error
@@ -29,4 +34,13 @@ def harden(tools: list) -> list:
                 t.coroutine = _wrap(coro, getattr(t, "name", "tool"))
             except Exception:  # noqa: BLE001 — if a tool can't be wrapped, leave it as-is
                 pass
+        func = getattr(t, "func", None)
+        if func is not None:
+            @functools.wraps(func)
+            def guarded(*args, _func=func, _name=getattr(t, "name", "tool"), **kwargs):
+                blocked = tool_block_reason(_name)
+                if blocked:
+                    return f"[blocked] {blocked}"
+                return _func(*args, **kwargs)
+            t.func = guarded
     return tools

@@ -18,11 +18,12 @@ from .exploration import ExplorationMixin
 from .report import ReportMixin
 from .retest import RetestMixin
 from .skills import SkillUsageMixin
+from .traces import TraceMixin
 
 
 class Store(ExplorationMixin, AssetMixin, ConstraintMixin,
             EvidenceMixin, RetestMixin, ReportMixin, ColdGraphMixin,
-            SkillUsageMixin, StoreBase):
+            SkillUsageMixin, TraceMixin, StoreBase):
     """Facade combining every storage concern. Scoped to one exploration (task)."""
 
 

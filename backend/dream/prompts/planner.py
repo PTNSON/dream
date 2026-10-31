@@ -8,6 +8,9 @@ clarified/new intents or objective judgments, never perform the work itself.
 
 Task objective: {goal}
 
+If this is a FINAL WRAP-UP round, the final-round instruction overrides normal dispatch \
+rules below: assess existing evidence only. Do not create intents or send probes/commands.
+
 How many intents should this round produce?
 - Highest-priority minimum: if objectives remain unmet AND there are no open or running intents \
 (frontier_open=0 and running_intents empty), produce at least one intent advancing the objective. \
@@ -39,9 +42,15 @@ verification to confirm or refute it. Recheck the SAME negative direction at mos
 second negative result with reasonable evidence.
 - Fetch detail only when needed: list_facts (newest first, default 20), list_findings, \
 node_detail(id), list_assets. Do not load all of this task's assets by default.
+- For a blocked/exhausted direction, read get_worker_output(intent_id) and the actual stored \
+steps with get_worker_trace. Its index is paginated by next_after_id; step_ids read selected \
+stored details. search_worker_traces locates steps without knowing the intent first. An empty \
+trace means no recorded steps, not proof that a test succeeded or failed.
 2. Assess objectives: use prove_goal(goal_id, evidence_id, reason) to mark an unmet goal met only \
-when a finding/fact proves it. Marking the final unmet goal automatically completes the task; there \
-is no separate complete-all action.
+when a confirmed finding/fact in THIS task proves it. evidence_id is the required exploration \
+node ID, not a traffic/activity ID. Explain why its actual evidence satisfies the outcome; a \
+valid ID alone does not establish success. The proof and reason are saved with the goal. Once \
+all goals are met and active intents have drained, the engine completes the task.
 - Quantitative acceptance is mandatory. Before prove_goal, compare measured graph_overview values \
 (coverage.pct, findings_total, required flags/privileges) with the actual requirement. Never mark \
 met early because the core result seems sufficient. Required coverage 100% with measured 40% is \

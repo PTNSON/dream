@@ -16,7 +16,9 @@ from typing import Optional
 from langchain_core.tools import StructuredTool
 
 from ..config import CONFIG
+from ..execution import require_actions
 from ..guard import get_guard
+from ..processes import run_shell
 from ..proxy import proxy_env
 from ._spill import spill
 
@@ -28,6 +30,7 @@ def make_shell_tools(store, intent_id: Optional[int], workdir: str) -> list:
 
     async def run_command(command: str) -> dict:
         """Run a shell command in the working dir (authorized targets only; guard-gated)."""
+        require_actions()
         ok, reason = await get_guard().authorize(command)
         if not ok:
             return {"blocked": True, "reason": reason}
@@ -36,18 +39,10 @@ def make_shell_tools(store, intent_id: Optional[int], workdir: str) -> list:
         pe = proxy_env()
         env = {**os.environ, **pe} if pe else None
         try:
-            proc = await asyncio.create_subprocess_shell(
-                command, cwd=workdir, env=env,
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+            require_actions()  # Approval may have waited until after the budget expired.
+            rc, out, timed_out = await run_shell(command, workdir, env, CONFIG.command_timeout)
         except Exception as e:  # noqa: BLE001
             return {"error": str(e)}
-        try:
-            out, _ = await asyncio.wait_for(proc.communicate(), CONFIG.command_timeout)
-            rc, timed_out = proc.returncode, False
-        except asyncio.TimeoutError:
-            proc.kill()
-            await proc.wait()
-            out, rc, timed_out = b"", None, True
         full = out.decode("utf-8", errors="replace")
         if store is not None:
             # Keep the full output (capped) in the activity log for cross-worker reuse;

@@ -56,10 +56,15 @@ def render_markdown(data: dict) -> str:
                        + (" (fixed)" if f.get("fixed") else ""))
             if f.get("source_intent"):
                 out.append(f"- **From intent:** {f['source_intent']}")
-            if f.get("detail"):
+            synthesized = f.get("report")
+            has_report = isinstance(synthesized, str) and bool(synthesized.strip())
+            if has_report:
+                out.append("")
+                out.append(synthesized)
+            if not has_report and f.get("detail"):
                 out.append("")
                 out.append(f["detail"])
-            if f.get("poc"):
+            if not has_report and f.get("poc"):
                 out.append("")
                 out.append("**PoC:**")
                 out.append("")

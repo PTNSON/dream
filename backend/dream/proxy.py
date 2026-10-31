@@ -17,7 +17,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from urllib.parse import urlparse
+
+from .execution import actions_allowed
+from .scope import ScopePolicy, authority, origin
 
 log = logging.getLogger("dream.proxy")
 
@@ -27,37 +29,55 @@ _ENV: dict[str, str] = {}
 _MAX = 50_000
 
 
-def _in_scope(url: str, scope_hosts: list[str]) -> bool:
-    """A host matches scope if it equals a scope host or is a subdomain of one. An empty
-    scope list records everything (back-compat)."""
-    if not scope_hosts:
-        return True
-    host = (urlparse(url).hostname or "").lower()
-    return bool(host) and any(host == s or host.endswith("." + s) for s in scope_hosts)
+def _in_scope(url: str, scope_policy: ScopePolicy) -> bool:
+    return scope_policy.allows_url(url)
 
 
 class _Recorder:
     """mitmproxy addon: persist every in-scope response flow to the evidence table.
 
-    Out-of-scope flows (e.g. a tool phoning home to a CDN) are dropped so the evidence
-    table stays focused on the authorized target and does not bloat with noise."""
+    Refuse out-of-scope proxied HTTP requests before forwarding; don't record synthetic denials."""
 
-    def __init__(self, store, scope_hosts: list[str] | None = None):
+    def __init__(self, store, scope_policy: ScopePolicy):
         self.store = store
-        self.scope_hosts = [h.lower() for h in (scope_hosts or []) if h]
+        self.scope_policy = scope_policy
+
+    def request(self, flow):
+        req = flow.request
+        allowed = actions_allowed() and _in_scope(req.url, self.scope_policy)
+        try:
+            if req.host_header:
+                allowed = allowed and origin(f"{req.scheme}://{req.host_header}") == origin(req.url)
+        except ValueError:
+            allowed = False
+        if not allowed:
+            self._deny(flow)
+
+    def http_connect(self, flow):
+        # Refuse an unauthorized HTTPS tunnel before TLS/upstream connection setup.
+        url = "https://" + authority(flow.request.host, flow.request.port)
+        if not actions_allowed() or not _in_scope(url, self.scope_policy):
+            self._deny(flow)
+
+    @staticmethod
+    def _deny(flow):
+        from mitmproxy import http
+        flow.metadata["dream_scope_blocked"] = True
+        flow.response = http.Response.make(403, b"Dream blocked this request: outside task scope or run ended.",
+                                           {"Content-Type": "text/plain"})
 
     async def response(self, flow):  # mitmproxy calls this per completed flow
         try:
             req, resp = flow.request, flow.response
-            if resp is None:
+            if resp is None or flow.metadata.get("dream_scope_blocked"):
                 return
-            if not _in_scope(req.pretty_url, self.scope_hosts):
+            if not _in_scope(req.url, self.scope_policy):
                 return
             await self.store.record_evidence(
                 method=req.method,
-                url=req.pretty_url,
+                url=req.url,
                 status=resp.status_code,
-                request={"method": req.method, "url": req.pretty_url,
+                request={"method": req.method, "url": req.url,
                          "headers": dict(req.headers),
                          "body": (req.get_text(strict=False) or "")[:_MAX]},
                 response={"status": resp.status_code, "headers": dict(resp.headers),
@@ -67,9 +87,8 @@ class _Recorder:
             log.exception("proxy evidence record failed")
 
 
-async def start_proxy(store, port: int, confdir: str, scope_hosts: list[str] | None = None) -> dict:
-    """Start the recording proxy; returns the env dict tools should inherit. Only flows whose
-    host is in scope_hosts (or any subdomain) are recorded; an empty list records all."""
+async def start_proxy(store, port: int, confdir: str, scope_policy: ScopePolicy | None = None) -> dict:
+    """Start the scoped recording proxy; return the env dict tools should inherit."""
     global _master, _task, _ENV
     from mitmproxy import options
     from mitmproxy.tools.dump import DumpMaster
@@ -78,7 +97,10 @@ async def start_proxy(store, port: int, confdir: str, scope_hosts: list[str] | N
     opts = options.Options(listen_host="127.0.0.1", listen_port=port,
                            confdir=confdir, ssl_insecure=True)
     _master = DumpMaster(opts, with_termlog=False, with_dumper=False)
-    _master.addons.add(_Recorder(store, scope_hosts))
+    # Don't connect upstream just to sniff a certificate before the HTTP scope hook runs.
+    opts.update(connection_strategy="lazy", upstream_cert=False)
+    policy = scope_policy if scope_policy is not None else await store.scope_policy()
+    _master.addons.add(_Recorder(store, policy))
     _task = asyncio.create_task(_master.run())
     url = f"http://127.0.0.1:{port}"
     ca = os.path.join(os.path.abspath(confdir), "mitmproxy-ca-cert.pem")
@@ -99,6 +121,11 @@ async def stop_proxy() -> None:
             _master.shutdown()
         if _task is not None:
             await asyncio.gather(_task, return_exceptions=True)
+        if _master is not None:
+            # Library mode does not close listening servers merely by ending Master.run().
+            server = _master.addons.get("proxyserver")
+            if server is not None:
+                await server.servers.update([])
     finally:
         _master, _task = None, None
         _ENV.clear()

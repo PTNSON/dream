@@ -30,9 +30,11 @@ def build_worker_agent(
     skill_names: Optional[list[str]] = None,
     on_finding: Optional[Callable[[str], None]] = None,
     drain_steer: Optional[Callable[[], Optional[str]]] = None,
+    on_finding_recorded: Optional[Callable[[int, str], None]] = None,
 ):
     tool_set = (
-        tools.make_worker_graph_tools(store, intent_id, worker, on_finding=on_finding)
+        tools.make_worker_graph_tools(store, intent_id, worker, on_finding=on_finding,
+                                      on_finding_recorded=on_finding_recorded)
         + tools.make_fs_tools(workdir, full=False)
         + tools.make_shell_tools(store, intent_id, workdir)
         + tools.make_web_tools(store, intent_id, workdir)

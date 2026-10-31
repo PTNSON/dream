@@ -13,6 +13,7 @@ import asyncio
 import json
 import logging
 import os
+from time import monotonic
 from typing import Callable
 
 from langchain_core.messages import HumanMessage
@@ -20,6 +21,8 @@ from langgraph.errors import GraphRecursionError
 
 from .. import agents, prompts, proxy as proxymod, skillkit
 from ..config import CONFIG
+from ..execution import RunControl, execution_scope
+from ..reporter import synthesize_finding_report
 from ..storage import Store
 
 log = logging.getLogger("dream.engine")
@@ -50,6 +53,8 @@ class Engine:
         self._triggers: list[dict] = []     # what changed since the last planner round
         # per-work control: the running asyncio task + queued steering per intent id.
         self._work: dict[int, asyncio.Task] = {}
+        self._reports: dict[int, asyncio.Task] = {}
+        self._report_slots = asyncio.Semaphore(self.n_workers)
         self._steer: dict[int, list[str]] = {}
         self._taskdir = os.path.join(CONFIG.command_workdir, f"exp{store.exp_id}")
         self._planner = None                # built in run() once prompts/skills are known
@@ -61,6 +66,15 @@ class Engine:
         self._progress = -1                 # last findings+facts count (stagnation guard)
         self._stagnant = 0                  # consecutive rounds with no new finding/fact
         self._stop = asyncio.Event()
+        self._control = RunControl()
+        self._settle_deadline: float | None = None
+        self._planner_lock = asyncio.Lock()
+        self._planner_task: asyncio.Task | None = None
+
+    def _wrapup_budget(self) -> float:
+        if self._settle_deadline is None:
+            return CONFIG.settle_timeout_seconds
+        return max(0.0, self._settle_deadline - monotonic())
 
     def _domain(self, intent_id: int) -> list:
         return self._domain_factory(self.store, intent_id)
@@ -92,9 +106,43 @@ class Engine:
         q = self._steer.get(intent_id)
         return q.pop(0) if q else None
 
-    def _on_finding(self, intent_id: int, title: str) -> None:
+    def _on_finding(self, intent_id: int, title: str, finding_id: int | None = None) -> None:
         # worker reported a finding -> wake the planner NOW, don't wait for it to finish.
         self.notify({"kind": "finding", "intent_id": intent_id, "summary": title})
+        if CONFIG.auto_report and finding_id is not None and finding_id not in self._reports:
+            self._reports[finding_id] = asyncio.create_task(
+                self._report_finding(finding_id), name=f"report-finding-{finding_id}")
+
+    async def _report_finding(self, finding_id: int) -> None:
+        try:
+            async with self._report_slots:
+                # Reporter only reads evidence/saves prose and owns a separate bounded
+                # session. A completed testing run must not block its save tools.
+                with execution_scope(None):
+                    await synthesize_finding_report(self.store, finding_id)
+            log.info("[reporter] saved report for finding #%d", finding_id)
+        except Exception:  # reporter failures must not stop exploration or lose the finding
+            log.exception("[reporter] failed for finding #%d; retry with --report-findings %d",
+                          finding_id, self.store.exp_id)
+
+    async def _finish_reports(self) -> None:
+        tasks = list(self._reports.values())
+        if not tasks:
+            return
+        if asyncio.current_task().cancelling():
+            for task in tasks:
+                task.cancel()
+        else:
+            budget = self._wrapup_budget() if self._settling else CONFIG.report_timeout_seconds
+            _, pending = await asyncio.wait(tasks, timeout=max(0.0, budget))
+            for task in pending:
+                task.cancel()
+            if pending:
+                log.warning("[reporter] stopped %d unfinished report(s); retry with --report-findings %d",
+                            len(pending), self.store.exp_id)
+        # Finish before the caller exports the report or closes the Store pool.
+        await asyncio.gather(*tasks, return_exceptions=True)
+        self._reports.clear()
 
     # ---- public ----------------------------------------------------------
 
@@ -105,6 +153,15 @@ class Engine:
 
     async def run(self) -> None:
         """Start the planner loop + worker pool and run until the task is terminal."""
+        self._control.deadline = (monotonic() + CONFIG.deadline_seconds
+                                  if CONFIG.deadline_seconds > 0 else None)
+        with execution_scope(self._control):
+            try:
+                await self._run()
+            finally:
+                self._control.stopped = True
+
+    async def _run(self) -> None:
         self._constraints = await self.store.constraint_block()
         # Visible skills per agent — a code constant (skillkit.DEFAULT_SKILL_VISIBILITY);
         # api-recon is bound to the worker.
@@ -120,25 +177,38 @@ class Engine:
         proxy_on = False
         if CONFIG.proxy_enabled:
             try:
-                scope_hosts = await self.store.scope_hosts()
+                scope_policy = await self.store.scope_policy()
                 await proxymod.start_proxy(self.store, CONFIG.proxy_port, CONFIG.proxy_confdir,
-                                           scope_hosts=scope_hosts)
+                                           scope_policy=scope_policy)
                 proxy_on = True
-                log.info("[proxy] recording on 127.0.0.1:%d (in-scope hosts: %s)",
-                         CONFIG.proxy_port, scope_hosts or "all")
+                log.info("[proxy] recording on 127.0.0.1:%d (scope rules: %s)",
+                         CONFIG.proxy_port, [r.value for r in scope_policy.rules])
             except Exception:  # noqa: BLE001 — fall back to tool-layer evidence
                 log.exception("[proxy] failed to start; using tool-layer evidence instead")
         self.notify()  # kick the first planning round
         try:
             async with asyncio.TaskGroup() as tg:
-                tg.create_task(self._planner_loop())
+                loops = [tg.create_task(self._planner_loop())]
                 for i in range(self.n_workers):
-                    tg.create_task(self._worker_loop(f"work#{i + 1}"))
-                tg.create_task(self._watch_terminal())
-                tg.create_task(self._deadline_coordinator())
+                    loops.append(tg.create_task(self._worker_loop(f"work#{i + 1}")))
+                loops.append(tg.create_task(self._watch_terminal()))
+                loops.append(tg.create_task(self._deadline_coordinator()))
+                try:
+                    await self._stop.wait()
+                finally:
+                    # Close admission BEFORE cancelling children. This also lets loops
+                    # exit when a completed wait races with cancellation on Python 3.11.
+                    self._control.stopped = True
+                    self._stop.set()
+                    self._notify.set()
+                    for task in loops:
+                        task.cancel()  # Also release loops waiting on a DB query/backoff.
         finally:
-            if proxy_on:
-                await proxymod.stop_proxy()
+            try:
+                await self._finish_reports()
+            finally:
+                if proxy_on:
+                    await proxymod.stop_proxy()
 
     async def retest(self, finding_id: int) -> list | None:
         """Run the retester agent once against one finding; return its retest history."""
@@ -158,10 +228,17 @@ class Engine:
         )
         config = {"recursion_limit": CONFIG.max_turns,
                   "configurable": {"thread_id": f"retest-{finding_id}"}}
+        budget = (CONFIG.run_timeout_seconds if CONFIG.run_timeout_seconds > 0
+                  else CONFIG.planner_timeout_seconds)
+        control = RunControl(deadline=monotonic() + budget)
         try:
-            await agent.ainvoke({"messages": [HumanMessage(prompt)]}, config=config)
-        except GraphRecursionError:
-            log.warning("[retester] finding #%d hit step budget", finding_id)
+            with execution_scope(control):
+                async with asyncio.timeout_at(control.deadline):
+                    await agent.ainvoke({"messages": [HumanMessage(prompt)]}, config=config)
+        except (GraphRecursionError, asyncio.TimeoutError):
+            log.warning("[retester] finding #%d reached its time/step limit; no verdict is inferred", finding_id)
+        finally:
+            control.stopped = True
         return await self.store.list_retests(finding_id)
 
     # ---- loops -----------------------------------------------------------
@@ -170,6 +247,11 @@ class Engine:
         while not self._stop.is_set():
             if (await self.store.status()) != "open":
                 self._stop.set()
+                self._control.stopped = True
+                if self._planner_task is not None:
+                    self._planner_task.cancel()
+                for task in list(self._work.values()):
+                    task.cancel()
                 self._notify.set()
                 return
             await asyncio.sleep(1.0)
@@ -178,26 +260,38 @@ class Engine:
         if CONFIG.deadline_seconds <= 0:
             return
         try:
-            await asyncio.wait_for(self._stop.wait(), timeout=CONFIG.deadline_seconds)
+            remaining = (max(0.0, self._control.deadline - monotonic())
+                         if self._control.deadline is not None else CONFIG.deadline_seconds)
+            await asyncio.wait_for(self._stop.wait(), timeout=remaining)
             return  # task finished before the deadline
         except asyncio.TimeoutError:
             pass
         if self._stop.is_set():
             return
         self._settling = True
-        # Ask every running worker to wrap up: on its next model step the pre-model hook
-        # delivers this steer, so the worker saves unsaved results and stops on its own,
-        # instead of being hard-cancelled with results still in flight (ScopeWeaver does the
-        # same at task deadline). Stragglers still get cancelled after the drain window.
+        self._control.wrapping_up = True
+        self._settle_deadline = monotonic() + CONFIG.settle_timeout_seconds
+        # Interrupt an ordinary planner round before the final assessment. Worker main
+        # invocations are clamped to the task deadline and then enter save-only settlement.
+        if self._planner_task is not None:
+            self._planner_task.cancel()
         for iid in list(self._work.keys()):
             self._steer.setdefault(iid, []).append(prompts.SETTLE_WRAPUP)
         log.info("[deadline] reached -> settling (%d worker(s) asked to wrap up)",
                  len(self._work))
-        self.notify()  # final planner round (wrap-up)
-        for _ in range(60):          # give running workers time to wrap up + settle
-            if not self._work:
-                break
-            await asyncio.sleep(1.0)
+        self._notify.set()
+        # Reserve a third of the common grace window for the final planner. The map
+        # covers the whole worker lifetime, including a hung settlement invocation.
+        workers = list(self._work.values())
+        if workers:
+            await asyncio.wait(workers, timeout=self._wrapup_budget() * 2 / 3)
+        for task in workers:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*workers, return_exceptions=True)
+        if not self._stop.is_set():
+            await self._plan_once(final=True)
+        # No worker can start between the settling flag and finalization.
         for task in list(self._work.values()):
             task.cancel()
         if (await self.store.status()) == "open":
@@ -207,10 +301,44 @@ class Engine:
             await self.store.set_status(final)
             log.info("[deadline] task %s finalized as %s", self.store.exp_id, final)
         self._stop.set()
+        self._control.stopped = True
         self._notify.set()
+
+    async def _plan_once(self, final: bool = False) -> None:
+        async with self._planner_lock:
+            if self._stop.is_set() or (self._settling and not final):
+                return
+            budget = CONFIG.planner_timeout_seconds
+            if final:
+                budget = min(budget, self._wrapup_budget())
+            elif self._control.deadline is not None:
+                budget = min(budget, max(0.0, self._control.deadline - monotonic()))
+            if budget <= 0:
+                return
+            control = RunControl(deadline=monotonic() + budget, parent=self._control,
+                                 wrapping_up=final)
+            with execution_scope(control):
+                task = asyncio.create_task(self._run_round())
+            self._planner_task = task
+            try:
+                await asyncio.wait_for(task, budget)
+            except asyncio.TimeoutError:
+                log.warning("[planner] round stopped at its time limit (final=%s)", final)
+            except asyncio.CancelledError:
+                if asyncio.current_task().cancelling():
+                    raise
+                # The deadline/terminal coordinator cancelled this round, not its loop.
+            except Exception:
+                log.exception("planner round failed")
+            finally:
+                control.stopped = True
+                self._planner_task = None
 
     async def _planner_loop(self) -> None:
         while not self._stop.is_set():
+            if self._settling:
+                await self._stop.wait()
+                return
             try:
                 await asyncio.wait_for(self._notify.wait(), timeout=CONFIG.heartbeat_seconds)
             except asyncio.TimeoutError:
@@ -220,10 +348,7 @@ class Engine:
             self._notify.clear()
             await asyncio.sleep(CONFIG.debounce_seconds)  # debounce the burst
             self._notify.clear()
-            try:
-                await self._run_round()
-            except Exception:  # a failed round must not kill the loop
-                log.exception("planner round failed")
+            await self._plan_once()
 
     async def _run_round(self) -> None:
         if (await self.store.status()) != "open":
@@ -303,69 +428,113 @@ class Engine:
 
     async def _run_intent(self, name: str, intent: dict) -> None:
         iid = intent["id"]
+        entered = False
+
+        async def execute():
+            nonlocal entered
+            entered = True
+            await self._execute_intent(name, intent)
+
+        task = asyncio.create_task(execute())
+        self._work[iid] = task
+        try:
+            await task
+        except asyncio.CancelledError:
+            if asyncio.current_task().cancelling():
+                raise  # TaskGroup / caller shutdown must stop the worker loop too.
+            # kill_work / deadline cancelled this one intent: the pool remains usable.
+        finally:
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            if not entered:
+                state, reason = self._interrupted_state()
+                await self._save_intent_state(name, intent, state, reason)
+            self._work.pop(iid, None)
+            self._steer.pop(iid, None)
+
+    async def _execute_intent(self, name: str, intent: dict) -> None:
+        iid = intent["id"]
         summary = (intent.get("payload") or {}).get("summary", "")
         log.info("[%s] claimed intent #%d: %s", name, iid, summary)
-        overview = await self.store.graph_overview()
-        system_prompt = self._worker_system(intent)   # role + constraints + PINNED mandate
-        worker = agents.build_worker_agent(
-            self.store, iid, name, self._domain(iid), self._intent_dir(iid), system_prompt,
-            skill_names=self._skills_worker,
-            on_finding=lambda title: self._on_finding(iid, title),
-            drain_steer=lambda: self._drain_steer(iid),
-        )
-        user_input = self._worker_input(overview)      # degradable global overview only
-        config = {"recursion_limit": CONFIG.max_turns,
-                  "configurable": {"thread_id": f"intent-{iid}"}}  # deterministic -> resumable
-
-        task = asyncio.create_task(
-            worker.ainvoke({"messages": [HumanMessage(user_input)]}, config=config))
-        self._work[iid] = task
         state, reason = "done", ""
         try:
+            if not self._control.active():
+                state, reason = "exhausted", "task budget ended before this intent started"
+                return
+            overview = await self.store.graph_overview()
+            system_prompt = self._worker_system(intent)
+            worker = agents.build_worker_agent(
+                self.store, iid, name, self._domain(iid), self._intent_dir(iid), system_prompt,
+                skill_names=self._skills_worker,
+                on_finding_recorded=lambda fid, title: self._on_finding(iid, title, fid),
+                drain_steer=lambda: self._drain_steer(iid))
+            config = {"recursion_limit": CONFIG.max_turns,
+                      "configurable": {"thread_id": f"intent-{iid}"}}
+            deadline = self._control.deadline
             if CONFIG.run_timeout_seconds > 0:
-                await asyncio.wait_for(asyncio.shield(task), CONFIG.run_timeout_seconds)
-            else:
-                await task
-        except asyncio.TimeoutError:
-            # per-intent budget hit: cut the main run and force a settlement turn so
-            # already-identified facts are written back instead of lost. Wait for the
-            # cancelled run to fully unwind before resuming the SAME checkpointer thread,
-            # or the two invocations would race on the intent's conversation state.
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-            await self._settle(iid, name, config, system_prompt)
-            state = "exhausted"
+                own_deadline = monotonic() + CONFIG.run_timeout_seconds
+                deadline = min(deadline, own_deadline) if deadline is not None else own_deadline
+            control = RunControl(deadline=deadline, parent=self._control)
+            try:
+                with execution_scope(control):
+                    async with asyncio.timeout_at(deadline):
+                        await worker.ainvoke({"messages": [HumanMessage(self._worker_input(overview))]},
+                                             config=config)
+                # A run finishing after the cutoff is not a normally completed intent.
+                if not control.active():
+                    state, reason = "exhausted", "run budget ended"
+            except (asyncio.TimeoutError, GraphRecursionError):
+                # Cancellation has unwound tools before the same checkpoint is resumed.
+                state, reason = "exhausted", "run time/step budget ended"
+                await self._settle(iid, name, config, system_prompt)
+            finally:
+                control.stopped = True
         except asyncio.CancelledError:
-            if task.cancelled():
-                state = "stopped"  # planner kill_work (this work's task was cancelled)
-            else:
-                task.cancel()      # engine shutdown: propagate and exit the loop
-                raise
-        except GraphRecursionError:
-            await self._settle(iid, name, config, system_prompt)  # out of steps: save findings
-            state = "exhausted"
+            state, reason = self._interrupted_state()
+            raise
         except Exception as e:  # noqa: BLE001
             state, reason = "blocked", str(e)[:200]
             log.exception("[%s] intent #%d errored", name, iid)
         finally:
-            self._work.pop(iid, None)
-            self._steer.pop(iid, None)
+            await self._save_intent_state(name, intent, state, reason)
 
-        ok = await self.store.cas_intent_state(iid, "running", state, blocked_reason=reason)
-        facts = await self.store.facts_yielded(iid)
-        log.info("[%s] intent #%d -> %s (facts=%s, cas=%s)", name, iid, state, facts, ok)
-        self.notify({"kind": "done", "intent_id": iid, "summary": summary,
-                     "state": state, "facts": facts})
+    def _interrupted_state(self) -> tuple[str, str]:
+        expired = self._settling or (self._control.deadline is not None
+                                     and monotonic() >= self._control.deadline)
+        return ("exhausted", "task budget ended") if expired else ("stopped", "worker cancelled")
+
+    async def _save_intent_state(self, name: str, intent: dict, state: str, reason: str) -> None:
+        iid = intent["id"]
+        try:
+            async with asyncio.timeout(5):
+                ok = await self.store.cas_intent_state(iid, "running", state, blocked_reason=reason)
+                facts = await self.store.facts_yielded(iid)
+                log.info("[%s] intent #%d -> %s (facts=%s, cas=%s)", name, iid, state, facts, ok)
+                self.notify({"kind": "done", "intent_id": iid,
+                             "summary": (intent.get("payload") or {}).get("summary", ""),
+                             "state": state, "facts": facts})
+        except Exception:
+            log.exception("[%s] could not save final intent state #%d", name, iid)
 
     async def _settle(self, intent_id: int, name: str, config: dict, system_prompt: str) -> None:
         """Resume the intent's conversation for a short wrap-up turn to save facts."""
+        budget = self._wrapup_budget()
+        if budget <= 0 or self._control.is_stopped():
+            return
         try:
             worker = agents.build_worker_agent(
                 self.store, intent_id, name, self._domain(intent_id),
-                self._intent_dir(intent_id), system_prompt, skill_names=self._skills_worker)
+                self._intent_dir(intent_id), system_prompt, skill_names=self._skills_worker,
+                on_finding_recorded=lambda fid, title: self._on_finding(intent_id, title, fid))
             cfg = {"recursion_limit": CONFIG.settle_turns,
                    "configurable": config["configurable"]}
-            await worker.ainvoke({"messages": [HumanMessage(prompts.SETTLE_WRAPUP)]}, config=cfg)
+            control = RunControl(parent=self._control, wrapping_up=True)
+            with execution_scope(control):
+                async with asyncio.timeout(budget):
+                    await worker.ainvoke({"messages": [HumanMessage(prompts.SETTLE_WRAPUP)]}, config=cfg)
+        except (asyncio.TimeoutError, GraphRecursionError):
+            log.warning("[%s] settlement reached its time/step limit for intent #%d", name, intent_id)
         except Exception:  # noqa: BLE001 — settlement is best-effort
             log.exception("[%s] settlement failed for intent #%d", name, intent_id)
 
@@ -395,9 +564,13 @@ class Engine:
                 parts.append(f"  {mark.get(it['status'],'[ ]')} {it['content']}")
         parts.append("\n[Current situation: prefetched graph_overview]:")
         parts.append(json.dumps(overview, ensure_ascii=False, default=str))
-        parts.append("\nAssess goals from the situation above. If goals remain unmet and "
-                     "frontier_open=0 with no running intents, you MUST produce at least one "
-                     "advancing intent; otherwise zero is fine. Do not duplicate existing intents.")
+        if self._settling:
+            parts.append("\nAssess only the existing evidence. Leave unproved goals unmet. "
+                         "Do not create intents, send requests or run commands; finish this final assessment.")
+        else:
+            parts.append("\nAssess goals from the situation above. If goals remain unmet and "
+                         "frontier_open=0 with no running intents, you MUST produce at least one "
+                         "advancing intent; otherwise zero is fine. Do not duplicate existing intents.")
         return self._constraints + "\n".join(parts)
 
     def _worker_system(self, intent: dict) -> str:
@@ -408,7 +581,9 @@ class Engine:
             "\n\n[Your assigned intent — the ONLY task for this run; execute it, record facts, "
             "then stop]:\n"
             f"{json.dumps(payload, ensure_ascii=False)}\n"
-            f"Your intent id is {intent['id']} (pass it to record_fact / report_finding).\n"
+            f"Your intent id is {intent['id']} (already bound to record_fact / report_finding).\n"
+            "Pass only the relevant asset_ids from this intent or insert_asset to those tools; "
+            "omitting asset_ids creates no asset anchors.\n"
             "Execute THIS intent only. Produce facts/assets/findings, then stop."
         )
         constraints = ("\n\n" + self._constraints.strip()) if self._constraints else ""

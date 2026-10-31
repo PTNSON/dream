@@ -99,6 +99,28 @@ CREATE TABLE IF NOT EXISTS exploration_edges (
 CREATE INDEX IF NOT EXISTS idx_expedges_src ON exploration_edges(src_id, rel);
 CREATE INDEX IF NOT EXISTS idx_expedges_dst ON exploration_edges(dst_id, rel);
 
+-- Legacy derived_from edges were written Intent -> Fact. Normalize only pairs
+-- whose kinds AND task membership establish Fact -> Intent unambiguously.
+-- Keep other kinds/cross-task anomalies untouched. Preserve the original timestamp;
+-- an already-correct edge wins. One atomic statement, safe on repeated bootstraps.
+DO $$
+BEGIN
+    LOCK TABLE exploration_edges IN SHARE ROW EXCLUSIVE MODE;
+    WITH reversed AS (
+        DELETE FROM exploration_edges e
+        USING exploration_nodes src, exploration_nodes dst
+        WHERE e.rel='derived_from'
+          AND src.id=e.src_id AND src.kind='intent'
+          AND dst.id=e.dst_id AND dst.kind='fact'
+          AND src.exploration_id=e.exploration_id
+          AND dst.exploration_id=e.exploration_id
+        RETURNING e.exploration_id, e.dst_id, e.src_id, e.created_at
+    )
+    INSERT INTO exploration_edges(exploration_id, src_id, dst_id, rel, created_at)
+    SELECT exploration_id, dst_id, src_id, 'derived_from', created_at FROM reversed
+    ON CONFLICT DO NOTHING;
+END $$;
+
 -- Shared multi-round planner todolist (kept per exploration, survives wakes).
 CREATE TABLE IF NOT EXISTS planner_todos (
     exploration_id BIGINT NOT NULL REFERENCES explorations(id) ON DELETE CASCADE,
@@ -155,12 +177,15 @@ CREATE TABLE IF NOT EXISTS exploration_anchors (
     PRIMARY KEY (node_id, asset_id)
 );
 
--- Per-task authorized scope membership = the coverage denominator.
+-- Per-task authorized scope membership filters the task's targeted assets for coverage.
 CREATE TABLE IF NOT EXISTS task_scope (
     exploration_id BIGINT NOT NULL REFERENCES explorations(id) ON DELETE CASCADE,
     asset_id       BIGINT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
     PRIMARY KEY (exploration_id, asset_id)
 );
+-- Per-task typed authorization; NULL retains legacy scope interpretation.
+-- Keep this outside the global mutable asset payload so tasks cannot change each other's rules.
+ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS scope_rules JSONB;
 
 -- =====================================================================
 -- EVIDENCE — traced request/response pairs that back facts/findings.

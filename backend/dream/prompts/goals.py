@@ -35,9 +35,11 @@ Additional responsibility: register the authorized asset scope.
 Extract explicitly stated testing assets from the objective/description and register them with \
 add_task_scope. This defines the task's authorization boundary and coverage denominator. Use the \
 minimum scope: only the exact target the user named; NEVER expand it on your own.
-- URL or hostname-bearing address (https://xxx.example.com/path, app.example.com): use the COMPLETE \
-hostname, kind=subdomain, value=the complete hostname. For https://a1b2c3.lab.example.net/path, use \
-a1b2c3.lab.example.net, NOT example.net. Never shorten a subdomain to its root domain.
+- URL (https://xxx.example.com:8443/path): kind=url, value=the complete URL. Code registers \
+its HTTP/HTTPS origin (scheme, exact host and effective port); do not replace it with a bare host.
+- Bare host:port or [IPv6]:port: kind=host_port, keep the explicit port. Never discard a port.
+- Bare hostname (app.example.com): kind=subdomain, value=the complete hostname. This authorizes \
+that exact host, not its descendants. Never shorten a subdomain to its root domain.
 - Only a bare root domain with no subdomain (example.com), or an explicit request for the entire \
 site/all subdomains/domain, permits kind=root_domain and value=example.com.
 - IP address/network: kind=ip / cidr, value=the IP or CIDR.

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from .goals import build_goals_agent
 from .planner import build_planner_agent
+from .reporter import build_reporter_agent
 from .retester import build_retester_agent
 from .worker import build_worker_agent
 
@@ -15,4 +16,5 @@ __all__ = [
     "build_planner_agent",
     "build_worker_agent",
     "build_retester_agent",
+    "build_reporter_agent",
 ]

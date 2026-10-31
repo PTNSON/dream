@@ -8,6 +8,17 @@ from __future__ import annotations
 import asyncpg
 
 
+def validate_id(value: int, name: str) -> int:
+    if type(value) is not int or not 0 < value <= 9223372036854775807:
+        raise ValueError(f"{name} must be a positive PostgreSQL bigint ID")
+    return value
+
+
+def literal_contains(query: str) -> str:
+    """ILIKE substring pattern: model/user text is not a SQL wildcard or regex."""
+    return "%" + query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+
 def scrub(x):
     """Strip NUL (\\x00) recursively — Postgres text/jsonb cannot store it
     (asyncpg raises UntranslatableCharacterError). Applied before any DB write

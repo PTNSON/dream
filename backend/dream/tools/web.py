@@ -3,7 +3,7 @@
 http_request is the key recon/probe capability: send an arbitrary request and read the FULL
 response (status + headers + body) — so an agent can fingerprint, enumerate, and manually
 probe (e.g. send `?id=1'` and inspect the error/body). Requests are:
-  - SCOPE-CHECKED: if the task has a scope, the target host must be in it (else refused);
+  - SCOPE-CHECKED: every hop must match the task's typed scope (empty scope refuses);
   - RECORDED as evidence (anchored to the agent's intent), the proxy stand-in.
 
 Authorization: only hit systems you own or are explicitly authorized to test.
@@ -11,13 +11,14 @@ Authorization: only hit systems you own or are explicitly authorized to test.
 from __future__ import annotations
 
 from typing import Optional
-from urllib.parse import urlparse
 
 import httpx
 from langchain_core.tools import StructuredTool
 
 from ..config import CONFIG
+from ..execution import require_actions
 from ..proxy import proxy_httpx
+from ..scope import origin
 from ._spill import spill
 
 _MAX_BODY = 50_000  # cap stored in evidence; the model sees a spilled head+pointer
@@ -25,47 +26,55 @@ _MAX_BODY = 50_000  # cap stored in evidence; the model sees a spilled head+poin
 
 async def _in_scope(store, url: str) -> tuple[bool, str]:
     if store is None:
+        return False, "No task scope is available; HTTP requests are blocked."
+    policy = await store.scope_policy()
+    if policy.allows_url(url):
         return True, ""
-    host = (urlparse(url if "://" in url else "http://" + url).hostname or "").lower()
-    hosts = await store.scope_hosts()
-    if not hosts:
-        return True, ""  # no scope defined -> no restriction
-    if host and any(host == h or host.endswith("." + h) for h in hosts):
-        return True, ""
-    return False, f"host '{host}' is out of task scope {sorted(hosts)}"
+    return False, f"URL '{url}' is outside the registered task scope (or the scope is empty)."
 
 
 def make_web_tools(store, intent_id: Optional[int], workdir: str) -> list:
     async def _do(method: str, url: str, headers: Optional[dict], body: Optional[str],
                   params: Optional[dict]) -> dict:
+        require_actions()
         ok, why = await _in_scope(store, url)
         if not ok:
             return {"blocked": True, "reason": why}
         # When the recording proxy is on, route through it (it captures the evidence);
         # otherwise go direct and record at this tool.
         purl, ca = proxy_httpx()
-        client_kw = {"follow_redirects": True, "timeout": 20}
+        client_kw = {"follow_redirects": False, "timeout": 20, "trust_env": False}
         if purl:
             client_kw["proxy"] = purl
             client_kw["verify"] = ca
         try:
             async with httpx.AsyncClient(**client_kw) as client:
-                resp = await client.request(method.upper(), url, headers=headers,
-                                            content=body, params=params)
+                req = client.build_request(method.upper(), url, headers=headers, content=body, params=params)
+                for hop in range(21):
+                    # Check the prepared URL, including each redirect, before any send.
+                    ok, why = await _in_scope(store, str(req.url))
+                    if not ok:
+                        return {"blocked": True, "reason": why, "url": str(req.url)}
+                    if origin(f"{req.url.scheme}://{req.headers['host']}") != origin(str(req.url)):
+                        return {"blocked": True, "reason": "Host header must match the request URL authority."}
+                    require_actions()  # Recheck after scope lookup / client setup.
+                    resp = await client.send(req, follow_redirects=False)
+                    # Persist EVERY response, including a redirect whose destination is blocked.
+                    if CONFIG.evidence_enabled and store is not None and not purl:
+                        await store.record_evidence(
+                            method=req.method, url=str(req.url), status=resp.status_code,
+                            request={"method": req.method, "url": str(req.url), "headers": dict(req.headers),
+                                     "body": req.content.decode("utf-8", errors="replace")},
+                            response={"status": resp.status_code, "headers": dict(resp.headers),
+                                      "body": resp.text[:_MAX_BODY]}, node_id=intent_id)
+                    if resp.next_request is None:
+                        break
+                    req = resp.next_request  # HTTPX preserves redirect method/cookie/auth semantics.
+                else:
+                    return {"error": "redirect limit exceeded (20)"}
         except Exception as e:  # noqa: BLE001
             return {"error": str(e)}
         full = resp.text
-        # Record ONCE. When the proxy is on it captures this flow (and all shell traffic),
-        # so self-record only when the proxy is off — avoids duplicate evidence rows. If the
-        # proxy failed to start, purl is None here, so this fallback still fires.
-        if CONFIG.evidence_enabled and store is not None and not purl:
-            await store.record_evidence(
-                method=method.upper(), url=str(resp.url), status=resp.status_code,
-                request={"method": method.upper(), "url": url, "headers": headers or {},
-                         "body": body, "params": params or {}},
-                response={"status": resp.status_code, "headers": dict(resp.headers),
-                          "body": full[:_MAX_BODY]},
-                node_id=intent_id)
         return {"url": str(resp.url), "status": resp.status_code,
                 "headers": dict(resp.headers), "body": spill(full, workdir, "http")}
 

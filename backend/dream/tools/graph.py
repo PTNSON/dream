@@ -10,6 +10,7 @@ from typing import Callable, Optional
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.tools import StructuredTool
+from pydantic import StrictInt
 
 from ..llm import get_model
 from ..storage import Store
@@ -23,6 +24,24 @@ _SIDE_SYSTEM = (
 )
 
 
+def _trace_tool(store: Store):
+    async def get_worker_trace(intent_id: StrictInt, after_id: StrictInt = 0,
+                               limit: StrictInt = 20, query: str = "",
+                               step_ids: Optional[list[StrictInt]] = None) -> dict:
+        try:
+            return await store.get_worker_trace(intent_id, after_id, limit, query, step_ids)
+        except ValueError as exc:
+            return {"error": str(exc)}
+
+    return StructuredTool.from_function(
+        coroutine=get_worker_trace, name="get_worker_trace",
+        description="Read THIS task's stored intent trace. Start with intent_id for a lightweight "
+                    "index, optionally query by literal substring. Follow next_after_id while "
+                    "has_more (limit up to 100). Use step_ids from that index or search_worker_traces "
+                    "to read full stored detail for at most 5 steps; do not combine step_ids with "
+                    "query/after_id. This reads recorded steps, not an unrecorded LLM transcript.")
+
+
 # ---- PLANNER: read the graph, generate intents, judge goals, keep a todolist ----
 def make_planner_tools(
     store: Store,
@@ -30,12 +49,18 @@ def make_planner_tools(
     steer_work: Optional[Callable[[int, str], str]] = None,
 ) -> list:
     async def add_intent(summary: str, asset_ids: Optional[list[int]] = None,
-                         parent_ids: Optional[list[int]] = None, priority: int = 0) -> str:
-        nid = await store.add_intent(summary, asset_ids, parent_ids, priority)
+                         parent_ids: Optional[list[StrictInt]] = None, priority: int = 0) -> str:
+        try:
+            nid = await store.add_intent(summary, asset_ids, parent_ids, priority)
+        except ValueError as exc:
+            return f"[rejected] {exc}"
         return f"intent #{nid} queued: {summary}"
 
-    async def prove_goal(goal_id: int, reason: str, evidence_id: Optional[int] = None) -> str:
-        ok = await store.prove_goal(goal_id, evidence_id, reason)
+    async def prove_goal(goal_id: StrictInt, evidence_id: StrictInt, reason: str) -> str:
+        try:
+            ok = await store.prove_goal(goal_id, evidence_id, reason)
+        except ValueError as exc:
+            return f"[rejected] {exc}"
         return f"goal #{goal_id} marked met" if ok else f"goal #{goal_id} was not open"
 
     async def todo_write(items: list[dict]) -> str:
@@ -62,17 +87,29 @@ def make_planner_tools(
         """Restore the detail of cold nodes a digest folded (from graph_overview.digests)."""
         return await store.expand_digest(digest_id)
 
+    async def get_worker_output(intent_id: StrictInt) -> dict:
+        try:
+            return await store.get_worker_output(intent_id)
+        except ValueError as exc:
+            return {"error": str(exc)}
+
+    async def search_worker_traces(query: str, limit: int = 10) -> list:
+        return await store.search_worker_traces(query, limit=limit)
+
     tools = [
         StructuredTool.from_function(coroutine=add_intent, name="add_intent",
             description="Queue a new exploration intent (one-sentence direction) for a worker."),
         StructuredTool.from_function(coroutine=prove_goal, name="prove_goal",
-            description="Mark a goal met when a fact/finding proves it. Completes the task when it is the last goal."),
+            description="Prove an open goal with a required confirmed fact/finding node ID in THIS task "
+                        "and a nonblank reason. Atomically saves proof, edge and goal state. "
+                        "Use an exploration node ID, not a traffic/activity ID. Assess whether the "
+                        "actual evidence satisfies the outcome; a valid ID alone is not proof of completeness."),
         StructuredTool.from_function(coroutine=todo_write, name="todo_write",
             description="Replace the shared planning todolist (one step per dependent chain stage)."),
         StructuredTool.from_function(coroutine=graph_overview, name="graph_overview",
             description="Return the current situation snapshot (already prefetched into your prompt)."),
         StructuredTool.from_function(coroutine=node_detail, name="node_detail",
-            description="Fetch one node's full payload by id."),
+            description="Fetch this task's node payload, parents/yields/from_intent, anchors and state."),
         StructuredTool.from_function(coroutine=list_facts, name="list_facts",
             description="List recent facts (newest first)."),
         StructuredTool.from_function(coroutine=list_findings, name="list_findings",
@@ -81,6 +118,13 @@ def make_planner_tools(
             description="Expand a cold-node digest (from graph_overview.digests) to its members."),
         StructuredTool.from_function(coroutine=list_assets, name="list_assets",
             description="List assets THIS task has discovered (scoped to this task)."),
+        StructuredTool.from_function(coroutine=get_worker_output, name="get_worker_output",
+            description="Read an intent's latest saved result, or text if no result, from THIS task. "
+                        "Returns state and activity_id. This is recorded output, not a full transcript."),
+        StructuredTool.from_function(coroutine=search_worker_traces, name="search_worker_traces",
+            description="Search this task's recorded step summaries/output by literal substring. "
+                        "Use node_id and id with get_worker_trace to read the stored details."),
+        _trace_tool(store),
     ]
 
     # Control over running workers (wired by the engine). Omitted if unavailable.
@@ -105,7 +149,8 @@ def make_planner_tools(
 
 # ---- WORKER: write assets/facts/findings; read other workers' traces ----
 def make_worker_graph_tools(store: Store, intent_id: int, worker: str,
-                            on_finding: Optional[Callable[[str], None]] = None) -> list:
+                            on_finding: Optional[Callable[[str], None]] = None,
+                            on_finding_recorded: Optional[Callable[[int, str], None]] = None) -> list:
     async def insert_asset(type: str, payload: dict) -> str:
         """type is one of root_domain|subdomain|ip|service|endpoint."""
         if type not in _ASSET_TYPES:
@@ -116,16 +161,27 @@ def make_worker_graph_tools(store: Store, intent_id: int, worker: str,
         return f"asset #{aid} ({type}) saved"
 
     async def record_fact(summary: str, detail: str = "", confidence: str = "observed",
-                         evidence: str = "") -> str:
-        nid = await store.record_fact(intent_id, summary, detail, confidence, evidence)
+                         evidence: str = "", asset_ids: Optional[list[StrictInt]] = None) -> str:
+        try:
+            nid = await store.record_fact(intent_id, summary, detail, confidence, evidence,
+                                          asset_ids=asset_ids)
+        except ValueError as exc:
+            return f"[rejected] {exc}"
         await store.append_activity(worker, "result", summary, detail, node_id=intent_id)
         return f"fact #{nid} recorded"
 
-    async def report_finding(title: str, detail: str = "", severity: str = "", poc: str = "") -> str:
-        nid = await store.report_finding(intent_id, title, detail, severity, poc)
+    async def report_finding(title: str, detail: str = "", severity: str = "", poc: str = "",
+                            asset_ids: Optional[list[StrictInt]] = None) -> str:
+        try:
+            nid = await store.report_finding(intent_id, title, detail, severity, poc,
+                                             asset_ids=asset_ids)
+        except ValueError as exc:
+            return f"[rejected] {exc}"
         await store.append_activity(worker, "result", f"FINDING: {title}", detail, node_id=intent_id)
         if on_finding is not None:
             on_finding(title)  # wake the planner mid-flight (do not wait for the worker to finish)
+        if on_finding_recorded is not None:
+            on_finding_recorded(nid, title)  # exact committed node ID, never infer it from a title
         return f"finding #{nid} reported"
 
     async def search_worker_traces(query: str, limit: int = 10) -> list:
@@ -148,15 +204,39 @@ def make_worker_graph_tools(store: Store, intent_id: int, worker: str,
             [SystemMessage(_SIDE_SYSTEM), HumanMessage(question)])
         return resp.text() if hasattr(resp, "text") else str(resp.content)
 
+    async def node_detail(node_id: StrictInt) -> dict:
+        return await store.node_detail(node_id) or {"error": "not found in this task"}
+
+    async def list_findings(limit: int = 20) -> list:
+        return await store.list_findings(max(1, min(limit, 100)))
+
+    async def list_assets(limit: int = 50) -> list:
+        return await store.list_assets(max(1, min(limit, 100)))
+
     graph_tools = [
         StructuredTool.from_function(coroutine=insert_asset, name="insert_asset",
             description="Save a newly discovered asset to the global asset graph (dedup is automatic)."),
         StructuredTool.from_function(coroutine=record_fact, name="record_fact",
-            description="Record a conclusion/fact for your intent. Consolidate into one fact where possible."),
+            description="Record a conclusion/fact for your intent. Consolidate into one fact where possible. "
+                        "Pass asset_ids for only the assets this result concerns, from your intent's "
+                        "asset_ids or insert_asset's returned ID. Omitted/null or [] creates no asset "
+                        "anchors; IDs must already belong to this task. Do not copy all intent assets blindly."),
         StructuredTool.from_function(coroutine=report_finding, name="report_finding",
-            description="Report a confirmed, reproduced issue with evidence/PoC."),
+            description="Report a confirmed, reproduced issue with evidence/PoC. Pass asset_ids for only "
+                        "the affected assets, from your intent's asset_ids or insert_asset's returned ID. "
+                        "Omitted/null or [] creates no asset anchors; IDs must already belong to this task."),
         StructuredTool.from_function(coroutine=search_worker_traces, name="search_worker_traces",
-            description="Reuse other workers' in-process observations before repeating work."),
+            description="Search other workers' stored observations in THIS task before repeating work. "
+                        "Use returned node_id and id with get_worker_trace for full stored details."),
+        StructuredTool.from_function(coroutine=node_detail, name="node_detail",
+            description="Read this task's node payload, state, lineage and asset IDs."),
+        StructuredTool.from_function(coroutine=list_findings, name="list_findings",
+            description="Check this task's existing findings before reporting a duplicate. Inspect state "
+                        "and node_detail; a similar title alone does not establish duplication."),
+        StructuredTool.from_function(coroutine=list_assets, name="list_assets",
+            description="Look up this task's discovered asset IDs before recording results. "
+                        "Do not invent IDs or treat every listed asset as tested."),
+        _trace_tool(store),
         StructuredTool.from_function(coroutine=traffic_search, name="traffic_search",
             description="Search traffic already captured in THIS task (url/body). Check before re-requesting a URL."),
         StructuredTool.from_function(coroutine=traffic_get, name="traffic_get",

@@ -38,9 +38,20 @@ strict role separation they encode is the main source of the system's quality.
 
 The asset graph is more than a flat table: code computes the **dedup key** and the
 **parent-child hierarchy** (root_domain → subdomain → service → endpoint; ip → service).
-`task_scope` is the coverage denominator, and `graph_overview` reports
-`coverage {in_scope, tested, pct}` so the planner can use coverage as a floor in its
-acceptance checks.
+`graph_overview` reports `coverage {in_scope, tested, pct}`. The denominator is the
+distinct assets anchored by this task's intent/fact/finding nodes whose host matches
+`task_scope` (including subdomains). `tested` counts those with at least one direct
+Fact/Finding anchor; this is a result-association ratio, not completeness of testing.
+Workers pass only relevant `asset_ids` to `record_fact` / `report_finding`, using IDs
+from the intent or `insert_asset`. Omitted/null IDs and `[]` both create no anchors;
+there is no implicit inheritance. Duplicate IDs are collapsed; nonexistent IDs or
+assets outside the task's anchors and explicit `task_scope` membership are rejected.
+
+On startup, the idempotent `schema.sql` also repairs legacy `derived_from` edges
+from Intent → Fact to Fact → Intent when both nodes belong to the edge's task.
+Existing correct edges are retained; ambiguous kinds and cross-task edges are left
+untouched. This does not backfill old Fact/Finding asset anchors, which cannot be
+reliably inferred from a multi-asset intent.
 
 ## Layout
 
@@ -83,6 +94,24 @@ dream/                        project root
 
 ## Core loop fidelity
 
+Goal proof and agent context contracts are documented in
+[docs/AGENT_CONTEXT_CONTRACTS.md](docs/AGENT_CONTEXT_CONTRACTS.md).
+`prove_goal` requires a confirmed fact/finding node ID from the current task and a
+nonblank reason; proof metadata, the `proves` edge and goal state commit atomically.
+Planner/Worker can inspect task-local lineage and paginated stored worker traces.
+Existing completed goals are not backfilled or re-evaluated by this change.
+
+Deadline/cancellation behavior and its limits are documented in
+[docs/DEADLINE_CANCELLATION.md](docs/DEADLINE_CANCELLATION.md). New work/probes are
+blocked during wrap-up; Planner, goal decomposition, Retester and settlement have
+finite waits. Command cancellation also cleans up owned child processes.
+
+[Scope and asset contracts](docs/SCOPE_ASSET_CONTRACTS.md) define exact URL origins,
+explicit host/port and literal-IP CIDRs. Empty scope blocks HTTP; redirects are checked
+before each send. HTTP tools, the recording proxy and coverage share this policy.
+Asset URL keys preserve path/query case; startup migration preserves historical IDs
+and anchors. Shell commands that bypass the proxy still require external isolation.
+
 The planner→intent→queue→claim→writeback→wake loop, including:
 
 - planner is the **sole** intent generator; workers never generate intents;
@@ -107,9 +136,46 @@ The planner→intent→queue→claim→writeback→wake loop, including:
 | Side-questions              | `tools/graph.py` `ask_side_question`                                                                              | answers a sub-question in a separate one-shot context                                                                                                                        |
 | Report / export             | `storage/report.py` + `report.py`; auto-written after a run; `main.py --report <exp> --format md\|json [--out f]` | goals, findings (evidence + retests + lineage), facts, assets (hierarchy), coverage                                                                                          |
 
+## Finding reports (Reporter)
+
+The Reporter writes an evidence-based Markdown report for one confirmed finding.
+Its five tools read finding details, source-intent lineage, affected assets, worker
+steps (including recorded output), and captured traffic, then save `payload.report`.
+It has no shell, filesystem, web-request, scanning, or domain tools. The report covers
+overview, impact, affected scope, reproduction, evidence, PoC, root cause and remediation.
+
+From `backend/`, with the normal database/model configuration:
+
+```sh
+python -m dream.main --report-findings 12
+python -m dream.main --report 12 --format md --out report-12.md
+python -m dream.main --report 12 --format json --out report-12.json
+```
+
+`--report-findings` synthesizes all confirmed findings in the task, including replacing
+existing synthesized reports. Dismissed findings are skipped. It reports partial failures,
+continues with other findings, and exits with status 1 if any synthesis fails.
+`--report` only exports stored data and does not call an LLM. Markdown uses the synthesized
+report when present and otherwise retains the original detail/PoC rendering; JSON keeps both.
+
+Set `DREAM_AUTO_REPORT=1` to generate reports in the background after workers save findings
+(also during settlement). It defaults to `0`. Each session is bound to the exact saved
+finding ID; the engine limits concurrent reporters to the worker count and waits for them
+before returning for auto-export. Reporter failures do not stop exploration or remove findings.
+Errors before a save preserve the prior report; a report saved before a later error remains
+stored. Engine cancellation cancels and drains reporters.
+`DREAM_REPORT_TIMEOUT` defaults to 180 seconds per session; `DREAM_MAX_TURNS` also bounds
+agent steps. Retry failed reports with `--report-findings`.
+
+MITM evidence is currently task-wide rather than bound to individual findings. The Reporter
+must correlate captured flows with the actual finding/worker trace and state missing or
+unverified details. It never repeats probes to fill gaps. Reports written mid-run reflect
+the evidence available then; rerun synthesis after the task if later evidence is relevant.
+This adds no schema migration or automatic evidence backfill.
+
 ## Agent toolset
 
-Besides the graph-interaction tools, every agent gets a set of generic capability
+Besides the graph-interaction tools, workers and planners get a set of generic capability
 tools (filesystem + shell + web fetch), wired per run to a confined working directory:
 
 | Tool                                                  | File             | Worker | Planner | Notes                                                       |

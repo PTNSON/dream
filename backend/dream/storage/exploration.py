@@ -5,25 +5,10 @@ plus the frontier (atomic claim), activity trace, and the shared planner todolis
 """
 from __future__ import annotations
 
-import re
 from typing import Optional
-from urllib.parse import urlparse
 
-from .base import scrub
-
-
-def _asset_host(a: dict) -> str:
-    """Extract the host of an asset (for scope matching), per asset type."""
-    p = a.get("payload") or {}
-    t = a.get("type")
-    if t in ("root_domain", "subdomain"):
-        return (p.get("domain") or a.get("key") or "").strip().lower()
-    if t == "ip":
-        return (p.get("ip") or a.get("key") or "").strip().lower()
-    if t in ("service", "endpoint"):
-        url = p.get("url") or ((a.get("key") or "").split("|")[0])
-        return (urlparse(url if "://" in url else "http://" + url).hostname or "").lower()
-    return ""
+from ..execution import actions_allowed, require_actions
+from .base import literal_contains, scrub, validate_id
 
 
 class ExplorationMixin:
@@ -37,16 +22,35 @@ class ExplorationMixin:
                 self.exp_id, {"text": text, "vulnclass": vulnclass},
             )
 
-    async def prove_goal(self, goal_id: int, evidence_id: Optional[int], reason: str) -> bool:
+    async def prove_goal(self, goal_id: int, evidence_id: int, reason: str) -> bool:
+        validate_id(goal_id, "goal_id")
+        validate_id(evidence_id, "evidence_id")
+        if not isinstance(reason, str) or not scrub(reason).strip():
+            raise ValueError("reason must explain why this evidence satisfies the goal")
+        reason = scrub(reason).strip()
         async with self.pool.acquire() as con:
-            res = await con.execute(
-                "UPDATE exploration_nodes SET state='met', completed_at=now() "
-                "WHERE id=$1 AND exploration_id=$2 AND kind='goal' AND state='open'",
-                goal_id, self.exp_id,
-            )
-            if evidence_id:
+            async with con.transaction():
+                # Stable lock order serializes competing proofs and protects the evidence
+                # state through commit (e.g. a concurrent retest dismissing a finding).
+                rows = await con.fetch(
+                    "SELECT id, kind, state FROM exploration_nodes "
+                    "WHERE exploration_id=$1 AND id=ANY($2::bigint[]) ORDER BY id FOR UPDATE",
+                    self.exp_id, [goal_id, evidence_id])
+                nodes = {r["id"]: r for r in rows}
+                goal, evidence = nodes.get(goal_id), nodes.get(evidence_id)
+                if not goal or goal["kind"] != "goal":
+                    raise ValueError("goal_id must be a goal in this task")
+                if (not evidence or evidence["kind"] not in ("fact", "finding")
+                        or evidence["state"] != "confirmed"):
+                    raise ValueError("evidence_id must be a confirmed fact/finding in this task")
+                if goal["state"] != "open":
+                    return False  # Never overwrite the winning proof or revive an abandoned goal.
+                await con.execute(
+                    "UPDATE exploration_nodes SET state='met', completed_at=now(), updated_at=now(), "
+                    "payload=payload || $3::jsonb WHERE id=$1 AND exploration_id=$2",
+                    goal_id, self.exp_id, {"proof": {"evidence_id": evidence_id, "reason": reason}})
                 await self._add_edge(con, evidence_id, goal_id, "proves")
-        return res.endswith("1")
+        return True
 
     async def has_open_goal(self) -> bool:
         async with self.pool.acquire() as con:
@@ -60,24 +64,34 @@ class ExplorationMixin:
 
     async def add_intent(self, summary: str, asset_ids: Optional[list[int]] = None,
                          parent_ids: Optional[list[int]] = None, priority: int = 0) -> int:
+        require_actions()
+        if parent_ids is not None and not isinstance(parent_ids, list):
+            raise ValueError("parent_ids must be a list of node IDs")
+        parents = list(dict.fromkeys(validate_id(pid, "parent_id") for pid in (parent_ids or [])))
         async with self.pool.acquire() as con:
             async with con.transaction():
+                parent_rows = await con.fetch(
+                    "SELECT id, kind FROM exploration_nodes WHERE exploration_id=$1 "
+                    "AND id=ANY($2::bigint[]) ORDER BY id FOR SHARE", self.exp_id, parents)
+                kinds = {r["id"]: r["kind"] for r in parent_rows}
+                for pid in parents:
+                    if kinds.get(pid) not in ("fact", "finding", "goal", "intent", "begin"):
+                        raise ValueError(f"parent_id {pid} must be a fact/finding/goal/intent/begin in this task")
+                require_actions()  # Budget can expire while waiting for the connection/locks.
                 nid = await con.fetchval(
                     "INSERT INTO exploration_nodes(exploration_id, kind, payload, state, priority) "
                     "VALUES($1,'intent',$2,'open',$3) RETURNING id",
                     self.exp_id, {"summary": summary, "asset_ids": asset_ids or []}, priority,
                 )
-                for pid in parent_ids or []:
-                    kind = await con.fetchval(
-                        "SELECT kind FROM exploration_nodes WHERE id=$1 AND exploration_id=$2",
-                        pid, self.exp_id,
-                    )
-                    if kind == "fact":
-                        await self._add_edge(con, nid, pid, "derived_from")
+                for pid in parents:
+                    kind = kinds[pid]
+                    if kind in ("fact", "finding"):
+                        await self._add_edge(con, pid, nid, "derived_from")
                     elif kind in ("goal", "intent", "begin"):
                         await self._add_edge(con, pid, nid, "spawns")
                 for aid in asset_ids or []:
                     await self._anchor(con, nid, aid)
+                require_actions()  # Roll back if the budget expired during the writes.
         return nid
 
     async def frontier(self, limit: int = 20) -> list[dict]:
@@ -92,7 +106,11 @@ class ExplorationMixin:
 
     async def claim_next(self, owner: str) -> Optional[dict]:
         """Atomically claim ONE open intent (open->running). Race-proof across workers."""
+        if not actions_allowed():
+            return None
         async with self.pool.acquire() as con:
+            if not actions_allowed():
+                return None
             row = await con.fetchrow(
                 """UPDATE exploration_nodes SET state='running', owner=$2
                    WHERE id = (
@@ -128,10 +146,46 @@ class ExplorationMixin:
 
     # ---- facts / findings (worker write-back) -----------------------------
 
+    async def _result_assets(self, con, intent_id: int,
+                             asset_ids: Optional[list[int]]) -> list[int]:
+        """Validate explicit result anchors within this task; never infer from intent."""
+        if intent_id:
+            kind = await con.fetchval(
+                "SELECT kind FROM exploration_nodes WHERE id=$1 AND exploration_id=$2",
+                intent_id, self.exp_id,
+            )
+            if kind != "intent":
+                raise ValueError(f"intent_id {intent_id} is not an intent in this task")
+        if asset_ids is None:
+            return []  # Legacy calls remain unanchored, even for a single-asset intent.
+        if not isinstance(asset_ids, list) or any(
+            type(aid) is not int or not 0 < aid <= 9223372036854775807 for aid in asset_ids
+        ):
+            raise ValueError("asset_ids must be a list of positive PostgreSQL bigint IDs")
+        ids = list(dict.fromkeys(asset_ids))
+        if not ids:
+            return []  # Explicitly no asset association.
+        rows = await con.fetch(
+            "SELECT a.id FROM assets a WHERE a.id=ANY($2::bigint[]) AND ("
+            "EXISTS (SELECT 1 FROM exploration_anchors ea "
+            "JOIN exploration_nodes n ON n.id=ea.node_id "
+            "WHERE ea.asset_id=a.id AND n.exploration_id=$1) OR "
+            "EXISTS (SELECT 1 FROM task_scope ts "
+            "WHERE ts.asset_id=a.id AND ts.exploration_id=$1))",
+            self.exp_id, ids,
+        )
+        valid = {r["id"] for r in rows}
+        invalid = [aid for aid in ids if aid not in valid]
+        if invalid:
+            raise ValueError(f"asset_ids do not exist or are not associated with this task: {invalid}")
+        return ids
+
     async def record_fact(self, intent_id: int, summary: str, detail: str = "",
-                          confidence: str = "observed", evidence: str = "") -> int:
+                          confidence: str = "observed", evidence: str = "",
+                          asset_ids: Optional[list[int]] = None) -> int:
         async with self.pool.acquire() as con:
             async with con.transaction():
+                assets = await self._result_assets(con, intent_id, asset_ids)
                 nid = await con.fetchval(
                     "INSERT INTO exploration_nodes(exploration_id, kind, payload, state) "
                     "VALUES($1,'fact',$2,'confirmed') RETURNING id",
@@ -140,12 +194,16 @@ class ExplorationMixin:
                 )
                 if intent_id:
                     await self._add_edge(con, intent_id, nid, "yields")
+                for aid in assets:
+                    await self._anchor(con, nid, aid)
         return nid
 
     async def report_finding(self, intent_id: int, title: str, detail: str = "",
-                            severity: str = "", poc: str = "") -> int:
+                            severity: str = "", poc: str = "",
+                            asset_ids: Optional[list[int]] = None) -> int:
         async with self.pool.acquire() as con:
             async with con.transaction():
+                assets = await self._result_assets(con, intent_id, asset_ids)
                 nid = await con.fetchval(
                     "INSERT INTO exploration_nodes(exploration_id, kind, payload, state) "
                     "VALUES($1,'finding',$2,'confirmed') RETURNING id",
@@ -154,6 +212,8 @@ class ExplorationMixin:
                 )
                 if intent_id:
                     await self._add_edge(con, intent_id, nid, "yields")
+                for aid in assets:
+                    await self._anchor(con, nid, aid)
         return nid
 
     async def facts_yielded(self, intent_id: int) -> list[int]:
@@ -168,13 +228,46 @@ class ExplorationMixin:
         return [r["id"] for r in rows]
 
     async def node_detail(self, node_id: int) -> Optional[dict]:
+        validate_id(node_id, "node_id")
         async with self.pool.acquire() as con:
             row = await con.fetchrow(
-                "SELECT id, kind, state, payload FROM exploration_nodes "
+                "SELECT id, kind, state, payload, owner, blocked_reason FROM exploration_nodes "
                 "WHERE id=$1 AND exploration_id=$2",
                 node_id, self.exp_id,
             )
-        return dict(row) if row else None
+            if row is None:
+                return None
+            detail = dict(row)
+            detail.update((await self._lineage(con, [node_id]))[node_id])
+            detail["asset_ids"] = [r["asset_id"] for r in await con.fetch(
+                "SELECT asset_id FROM exploration_anchors WHERE node_id=$1 ORDER BY asset_id", node_id)]
+        return detail
+
+    async def _lineage(self, con, node_ids: list[int]) -> dict:
+        """Read direct links in one query; exclude legacy edges crossing task boundaries."""
+        result = {nid: {"parents": [], "yields": [], "from_intent": None} for nid in node_ids}
+        if not result:
+            return result
+        edges = await con.fetch(
+            "SELECT e.src_id, e.dst_id, e.rel, src.kind AS src_kind FROM exploration_edges e "
+            "JOIN exploration_nodes src ON src.id=e.src_id AND src.exploration_id=$1 "
+            "JOIN exploration_nodes dst ON dst.id=e.dst_id AND dst.exploration_id=$1 "
+            "WHERE e.exploration_id=$1 AND (e.src_id=ANY($2::bigint[]) OR e.dst_id=ANY($2::bigint[])) "
+            "AND e.rel IN ('spawns','derived_from','yields') ORDER BY e.src_id,e.dst_id,e.rel",
+            self.exp_id, list(result))
+        for edge in edges:
+            src, dst, rel = edge["src_id"], edge["dst_id"], edge["rel"]
+            if rel in ("spawns", "derived_from") and dst in result:
+                result[dst]["parents"].append(src)
+            elif rel == "yields":
+                if src in result:
+                    result[src]["yields"].append(dst)
+                if dst in result and edge["src_kind"] == "intent":
+                    result[dst]["from_intent"] = src
+        for item in result.values():
+            item["parents"] = sorted(set(item["parents"]))
+            item["yields"] = sorted(set(item["yields"]))
+        return result
 
     async def list_facts(self, limit: int = 20) -> list[dict]:
         async with self.pool.acquire() as con:
@@ -206,13 +299,18 @@ class ExplorationMixin:
             )
 
     async def search_worker_traces(self, query: str, exclude_intent: Optional[int] = None,
-                                    limit: int = 10) -> list[dict]:
-        like = f"%{re.escape(query)}%"
+                                    limit: int = 10, include_detail: bool = False) -> list[dict]:
+        like = literal_contains(query)
+        limit = max(1, min(limit, 50))
+        fields = "id, node_id, worker, summary"
+        if include_detail:
+            fields += ", kind, detail, created_at"
         async with self.pool.acquire() as con:
             rows = await con.fetch(
-                "SELECT id, node_id, worker, summary FROM activity "
+                f"SELECT {fields} FROM activity "
                 "WHERE exploration_id=$1 AND ($2::bigint IS NULL OR node_id IS DISTINCT FROM $2) "
-                "AND (summary ILIKE $3 OR detail ILIKE $3) ORDER BY id DESC LIMIT $4",
+                "AND (COALESCE(summary,'') ILIKE $3 OR COALESCE(detail,'') ILIKE $3) "
+                "ORDER BY id DESC LIMIT $4",
                 self.exp_id, exclude_intent, like, limit,
             )
         return [dict(r) for r in rows]
@@ -252,11 +350,11 @@ class ExplorationMixin:
                 "SELECT id, state, payload FROM exploration_nodes "
                 "WHERE exploration_id=$1 AND kind='goal' ORDER BY id", self.exp_id)]
             open_intents = [dict(r) for r in await con.fetch(
-                "SELECT id, payload FROM exploration_nodes "
-                "WHERE exploration_id=$1 AND kind='intent' AND state='open' ORDER BY id DESC LIMIT 20",
+                "SELECT id, state, payload FROM exploration_nodes "
+                "WHERE exploration_id=$1 AND kind='intent' AND state='open' ORDER BY priority DESC,id ASC LIMIT 20",
                 self.exp_id)]
             running = [dict(r) for r in await con.fetch(
-                "SELECT id, payload FROM exploration_nodes "
+                "SELECT id, state, payload FROM exploration_nodes "
                 "WHERE exploration_id=$1 AND kind='intent' AND state='running' ORDER BY id DESC LIMIT 20",
                 self.exp_id)]
             # Exclude folded (digested) nodes from the recent lists — the digest stands in.
@@ -274,6 +372,13 @@ class ExplorationMixin:
                 "AND NOT EXISTS (SELECT 1 FROM exploration_edges e "
                 "  WHERE e.exploration_id=$1 AND e.rel='covers' AND e.dst_id=n.id) "
                 "ORDER BY n.id DESC LIMIT 20", self.exp_id)]
+            context_nodes = open_intents + running + recent_done + recent_facts
+            lineage = await self._lineage(con, [n["id"] for n in context_nodes])
+            for node in context_nodes:
+                node.update(lineage[node["id"]])
+                node["summary"] = (node["payload"] or {}).get("summary", "")
+            for fact in recent_facts:
+                fact["confidence"] = (fact["payload"] or {}).get("confidence", "")
             digests = [{"id": r["id"], **r["payload"]} for r in await con.fetch(
                 "SELECT id, payload FROM exploration_nodes "
                 "WHERE exploration_id=$1 AND kind='digest' AND state='active' "
@@ -295,7 +400,7 @@ class ExplorationMixin:
             "digests": digests,  # compressed cold-node summaries; expand_digest for detail
             "findings_total": findings_total, "assets_total": assets_total,
             "coverage": cov,
-            "frontier_open": len(open_intents),
+            "frontier_open": counts.get("intent", {}).get("open", 0),
         }
 
     async def _coverage(self, con) -> dict:
@@ -303,17 +408,12 @@ class ExplorationMixin:
         (anchored by its intent/fact/finding nodes); 'tested' = those it concluded on
         (anchored by a fact/finding). Scoped via exploration_anchors to THIS exploration,
         so the globally-shared asset table does NOT pollute the denominator with assets
-        other tasks discovered against the same host. A scope host matches itself and any
-        subdomain (suffix match)."""
-        scope_rows = await con.fetch(
-            "SELECT a.type, a.key, a.payload FROM task_scope ts "
-            "JOIN assets a ON a.id=ts.asset_id WHERE ts.exploration_id=$1", self.exp_id)
-        scope_hosts = [h for h in (_asset_host(dict(r)) for r in scope_rows) if h]
-        if not scope_hosts:
+        other tasks discovered against the same host. The shared typed scope policy also
+        respects URL origins, ports, exact hosts and literal-IP CIDRs. This measures assets with at least one related
+        Fact/Finding, NOT completeness of testing. The API key 'tested' is historical."""
+        policy = await self._scope_policy(con)
+        if not policy.rules:
             return {"in_scope": 0, "tested": 0, "pct": 0.0}
-
-        def _in_scope(host: str) -> bool:
-            return bool(host) and any(host == s or host.endswith("." + s) for s in scope_hosts)
 
         # Only assets anchored by THIS task's nodes — not the whole shared asset table.
         rows = await con.fetch(
@@ -324,7 +424,7 @@ class ExplorationMixin:
             "     AND n.kind IN ('intent','fact','finding') "
             "JOIN assets a ON a.id=ea.asset_id "
             "GROUP BY a.id, a.type, a.key, a.payload", self.exp_id)
-        denom = [r for r in rows if _in_scope(_asset_host(dict(r)))]
+        denom = [r for r in rows if policy.allows_asset(dict(r))]
         in_scope_n = len(denom)
         tested_n = sum(1 for r in denom if r["concluded"])
         pct = round(tested_n / in_scope_n * 100, 1) if in_scope_n else 0.0

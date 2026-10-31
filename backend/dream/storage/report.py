@@ -7,14 +7,56 @@ from __future__ import annotations
 
 from typing import Optional
 
+from .base import scrub
+
 
 class ReportMixin:
+    async def confirmed_finding_ids(self) -> list[int]:
+        """All confirmed findings for explicit CLI synthesis (no list-view limit)."""
+        async with self.pool.acquire() as con:
+            rows = await con.fetch(
+                "SELECT id FROM exploration_nodes WHERE exploration_id=$1 "
+                "AND kind='finding' AND state='confirmed' ORDER BY id", self.exp_id)
+        return [r["id"] for r in rows]
+
+    async def update_finding_report(self, finding_id: int, report_markdown: str) -> bool:
+        markdown = scrub(report_markdown).strip()
+        if not markdown:
+            raise ValueError("report_markdown cannot be blank")
+        async with self.pool.acquire() as con:
+            nid = await con.fetchval(
+                "UPDATE exploration_nodes "
+                "SET payload=jsonb_set(payload, '{report}', to_jsonb($1::text)), updated_at=now() "
+                "WHERE id=$2 AND exploration_id=$3 AND kind='finding' AND state='confirmed' "
+                "RETURNING id", markdown, finding_id, self.exp_id)
+        return nid is not None
+
+    async def finding_report_context(self, finding_id: int) -> Optional[dict]:
+        finding = await self.node_detail(finding_id)
+        if not finding or finding["kind"] != "finding" or finding["state"] != "confirmed":
+            return None
+        source = await self._source_intent(finding_id)
+        finding["source_intent"] = source
+        finding["evidence"] = await self.list_evidence(finding_id)
+        finding["intent_evidence"] = await self.list_evidence(source["id"]) if source else []
+        async with self.pool.acquire() as con:
+            finding["assets"] = [dict(r) for r in await con.fetch(
+                "SELECT a.id, a.type, a.key, a.payload FROM exploration_anchors ea "
+                "JOIN assets a ON a.id=ea.asset_id WHERE ea.node_id=$1 ORDER BY a.id", finding_id)]
+            finding["intent_parents"] = [dict(r) for r in await con.fetch(
+                "SELECT n.id, n.kind, n.state, n.payload, e.rel FROM exploration_edges e "
+                "JOIN exploration_nodes n ON n.id=e.src_id AND n.exploration_id=$1 "
+                "WHERE e.exploration_id=$1 AND e.dst_id=$2 "
+                "AND e.rel IN ('spawns','derived_from') ORDER BY n.id",
+                self.exp_id, source["id"] if source else None)]
+        return finding
+
     async def _source_intent(self, node_id: int) -> Optional[dict]:
         """The intent that yielded a fact/finding (edge intent -[yields]-> node)."""
         async with self.pool.acquire() as con:
             row = await con.fetchrow(
                 "SELECT n.id, n.payload FROM exploration_edges e "
-                "JOIN exploration_nodes n ON n.id=e.src_id "
+                "JOIN exploration_nodes n ON n.id=e.src_id AND n.exploration_id=$1 "
                 "WHERE e.exploration_id=$1 AND e.dst_id=$2 AND e.rel='yields' AND n.kind='intent' "
                 "LIMIT 1",
                 self.exp_id, node_id)

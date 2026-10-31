@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import math
 import pathlib
 from dataclasses import dataclass
 
@@ -55,6 +56,9 @@ class Config:
     run_timeout_seconds: float = float(os.environ.get("DREAM_RUN_TIMEOUT", "600"))
     # Step budget for the forced settlement turn.
     settle_turns: int = int(os.environ.get("DREAM_SETTLE_TURNS", "8"))
+    # Finite wall-clock bounds for a planner round and the full task wrap-up window.
+    planner_timeout_seconds: float = float(os.environ.get("DREAM_PLANNER_TIMEOUT", "120"))
+    settle_timeout_seconds: float = float(os.environ.get("DREAM_SETTLE_TIMEOUT", "60"))
     # Stagnation guard: stop after this many consecutive planner rounds with NO new
     # finding/fact (0 = disabled). Backstop against churn, fires before the deadline.
     stagnation_rounds: int = int(os.environ.get("DREAM_STAGNATION_ROUNDS", "4"))
@@ -70,6 +74,10 @@ class Config:
 
     # Evidence recording (fallback when the MITM proxy is off).
     evidence_enabled: bool = os.environ.get("DREAM_EVIDENCE", "1") not in ("0", "false", "")
+
+    # Evidence-only report writing, separate from the testing workers.
+    auto_report: bool = os.environ.get("DREAM_AUTO_REPORT", "0").lower() not in ("0", "false", "")
+    report_timeout_seconds: float = float(os.environ.get("DREAM_REPORT_TIMEOUT", "180"))
 
     # ---- command/Bash tool (ENABLED by default; gated by the Guard) ----
     # The worker's "hands". Bash ships on; the Guard is the safety gate.
@@ -94,6 +102,12 @@ class Config:
     proxy_enabled: bool = os.environ.get("DREAM_PROXY", "1") not in ("0", "false", "")
     proxy_port: int = int(os.environ.get("DREAM_PROXY_PORT", "8899"))
     proxy_confdir: str = os.environ.get("DREAM_PROXY_CONFDIR", "./dream-proxy")
+
+    def __post_init__(self):
+        for name in ("planner_timeout_seconds", "settle_timeout_seconds"):
+            value = getattr(self, name)
+            if not math.isfinite(value) or value <= 0:
+                raise ValueError(f"{name} must be finite and greater than zero")
 
 
 CONFIG = Config()

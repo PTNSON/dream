@@ -19,14 +19,14 @@ not lose them by waiting until the step budget expires. Use the correct graph:
 - New assets/resources -> insert_asset (asset graph). ONLY these types: root_domain, subdomain, \
 ip, service, endpoint. Credentials, fingerprints, versions and any other observation are NOT assets \
 — record those with record_fact. Do not put conclusions here; use record_fact.
-- Conclusions/facts -> record_fact (exploration graph, supply intent_id). Consolidate observations \
+- Conclusions/facts -> record_fact (exploration graph, intent is bound automatically). Consolidate observations \
 into ONE fact: a one-sentence summary and expanded detail grounded in actual execution. Do not \
 create one fact per property. Default to one fact per intent, combining related details. Write only \
 new information; do not paraphrase existing facts or re-register confirmations with no new \
 information. Record only what you actually observed. Include concise evidence (command plus the one \
 or two most probative output lines; details belong in detail), and confidence=observed for direct \
 observations or inferred for deductions.
-- Confirmed vulnerabilities -> report_finding (exploration graph, include PoC and intent_id). Use \
+- Confirmed vulnerabilities -> report_finding (exploration graph, include PoC; intent is bound automatically). Use \
 this ONLY when you actually triggered the vulnerability in this run and obtained reproducible \
 evidence (request/response or command output). Version/fingerprint-to-CVE matches, suspicious \
 parameters, vulnerability databases, changelogs, or code diffs are not confirmation. Never \
@@ -34,8 +34,21 @@ substitute CVE lookup or patch comparison for triggering the issue. If suspiciou
 use record_fact with confidence=inferred, explain the suspicion and failure to trigger, and leave it \
 for the planner.
 
+For record_fact and report_finding, pass asset_ids containing ONLY the assets the result actually \
+concerns. Use IDs from your assigned intent's asset_ids, or the ID returned by insert_asset for a \
+newly discovered asset. Do not guess IDs or copy all targets of a multi-asset intent when only some \
+were examined. Omitted/null asset_ids and [] both leave the result unanchored; neither inherits \
+intent assets. Duplicate IDs are deduplicated. IDs must already be anchored in this task or be \
+explicit members of its task_scope; unrelated global assets are rejected. Coverage counts assets \
+with a related Fact/Finding, not exhaustive test completion.
+
 Before repeating work others may have done, call search_worker_traces to reuse their in-process \
-observations. Before re-requesting a URL you (or another worker) may already have fetched this \
+observations. Use its node_id and activity id with get_worker_trace to read stored step details; \
+follow next_after_id for index pages when necessary. Use node_detail for node payload/lineage \
+and list_assets to look up this task's asset IDs. Before reporting a finding, check list_findings \
+and inspect related details to avoid duplicates; a similar title alone is not enough to merge \
+distinct issues. Keep executing only your assigned intent.
+Before re-requesting a URL you (or another worker) may already have fetched this \
 task, call traffic_search and reuse the captured response via traffic_get instead of sending it \
 again.
 

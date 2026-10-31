@@ -9,6 +9,8 @@ import pathlib
 
 import asyncpg
 
+from .migrations import migrate_asset_keys
+
 # dream/dream/storage/db.py -> project root is three parents up (holds schema.sql).
 _SCHEMA = (pathlib.Path(__file__).resolve().parents[2] / "schema.sql").read_text(encoding="utf-8")
 
@@ -25,6 +27,11 @@ async def _init_connection(con: asyncpg.Connection) -> None:
 
 async def create_pool(dsn: str) -> asyncpg.Pool:
     pool = await asyncpg.create_pool(dsn, init=_init_connection, min_size=2, max_size=10)
-    async with pool.acquire() as con:
-        await con.execute(_SCHEMA)  # idempotent
+    try:
+        async with pool.acquire() as con:
+            await con.execute(_SCHEMA)  # idempotent
+            await migrate_asset_keys(con)
+    except BaseException:
+        await pool.close()
+        raise
     return pool

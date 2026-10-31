@@ -14,16 +14,18 @@ from urllib.parse import urlparse
 
 import asyncpg
 
+from ..scope import ScopePolicy, ScopeRule, canonical_host, canonical_url
+
 
 def canonical_asset_key(atype: str, payload: dict[str, Any]) -> str:
     """Code-computed dedup key. Keep conservative and stable per asset type."""
     p = {k: ("" if v is None else str(v)).strip().lower() for k, v in payload.items()}
     if atype in ("root_domain", "subdomain"):
-        return p.get("domain", "")
+        return canonical_host(str(payload.get("domain") or ""))
     if atype == "ip":
         return p.get("ip", "")
     if atype in ("service", "endpoint"):
-        return p.get("url", "") + "|" + p.get("method", "")
+        return canonical_url(str(payload.get("url") or ""), http_only=False) + "|" + p.get("method", "")
     return "|".join(f"{k}={v}" for k, v in sorted(p.items()))
 
 
@@ -75,9 +77,12 @@ class AssetMixin:
                 if owner_node:
                     await self._anchor(con, owner_node, aid)
                 if in_scope:
+                    rules = ScopePolicy.from_rows([{"type": atype, "payload": payload,
+                                                   "key": canonical_asset_key(atype, payload)}]).rules
                     await con.execute(
-                        "INSERT INTO task_scope(exploration_id, asset_id) VALUES($1,$2) "
-                        "ON CONFLICT DO NOTHING", self.exp_id, aid)
+                        "INSERT INTO task_scope(exploration_id, asset_id, scope_rules) VALUES($1,$2,$3) "
+                        "ON CONFLICT DO NOTHING", self.exp_id, aid,
+                        [{"kind": r.kind, "value": r.value} for r in rules])
         return aid
 
     async def _ensure_asset(self, con: asyncpg.Connection, atype: str, payload: dict) -> int:
@@ -120,22 +125,36 @@ class AssetMixin:
         return [dict(r) for r in rows]
 
     async def scope_hosts(self) -> list[str]:
-        """Hosts (domains/ips) in this task's scope — used to gate HTTP requests."""
+        """Compatibility/display helper. Authorization must use scope_policy, not these strings."""
+        return [rule.value for rule in (await self.scope_policy()).rules]
+
+    async def scope_policy(self) -> ScopePolicy:
         async with self.pool.acquire() as con:
-            rows = await con.fetch(
-                "SELECT a.type, a.key, a.payload FROM task_scope ts "
-                "JOIN assets a ON a.id=ts.asset_id WHERE ts.exploration_id=$1", self.exp_id)
-        hosts: list[str] = []
-        for r in rows:
-            p = r["payload"] or {}
-            host = (p.get("domain") or p.get("ip") or r["key"] or "").strip().lower()
-            if host:
-                hosts.append(host)
-        return hosts
+            return await self._scope_policy(con)
+
+    async def _scope_policy(self, con) -> ScopePolicy:
+        rows = await con.fetch(
+            "SELECT a.type, a.key, a.payload, ts.scope_rules FROM task_scope ts "
+            "JOIN assets a ON a.id=ts.asset_id WHERE ts.exploration_id=$1", self.exp_id)
+        return ScopePolicy.from_rows([dict(r) for r in rows])
 
     async def add_task_scope(self, kind: str, value: str, reason: str = "") -> str:
         """Register explicit authorized scope as an asset + task_scope membership."""
-        atype = {"cidr": "ip"}.get(kind, kind)
-        payload = {"ip" if atype == "ip" else "domain": value, "scope_reason": reason, "scope": True}
-        aid = await self.insert_asset(atype, payload, owner_node=None, in_scope=True)
-        return f"scope asset #{aid} ({kind}={value})"
+        rule = ScopeRule.parse(kind, value)
+        atype = {"cidr": "ip", "url": "service", "host_port": "service"}.get(rule.kind, rule.kind)
+        if atype == "service":
+            payload = {"url": rule.value if kind == "url" else "http://" + rule.value}
+        else:
+            payload = {"ip" if atype == "ip" else "domain": rule.value}
+        # Authorization belongs to THIS task, not the mutable shared asset payload.
+        rules = [{"kind": rule.kind, "value": rule.value, "reason": reason}]
+        async with self.pool.acquire() as con:
+            async with con.transaction():
+                aid = await self._ensure_asset(con, atype, payload)
+                await con.execute(
+                    "INSERT INTO task_scope(exploration_id, asset_id, scope_rules) VALUES($1,$2,$3) "
+                    "ON CONFLICT (exploration_id,asset_id) DO UPDATE SET scope_rules = "
+                    "CASE WHEN task_scope.scope_rules @> EXCLUDED.scope_rules THEN task_scope.scope_rules "
+                    "ELSE COALESCE(task_scope.scope_rules,'[]'::jsonb) || EXCLUDED.scope_rules END",
+                    self.exp_id, aid, rules)
+        return f"scope asset #{aid} ({rule.kind}={rule.value})"

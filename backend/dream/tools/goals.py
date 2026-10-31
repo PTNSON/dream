@@ -17,7 +17,7 @@ def make_goals_tools(store: Store) -> list:
         return f"{n} constraint(s) registered"
 
     async def add_task_scope(kind: str, value: str, reason: str = "") -> str:
-        """kind: root_domain|subdomain|ip|cidr. Registers the authorized scope boundary."""
+        """kind: url|host_port|root_domain|subdomain|ip|cidr. URL keeps scheme/host/port."""
         return await store.add_task_scope(kind, value, reason)
 
     async def set_goals(goals: list[dict]) -> str:
