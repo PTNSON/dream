@@ -1,4 +1,4 @@
-"""Dream Dashboard API — read-only HTTP layer over the Store, for the frontend.
+"""Dream dashboard and authenticated agent management/conversation API.
 
 Lives inside backend/ so it reuses the `dream` package directly (Store, graph_overview,
 create_pool) — no duplicated query/coverage logic.
@@ -7,18 +7,27 @@ Run (from /app, i.e. the backend image root):
     python -m api.main                     # serves on 0.0.0.0:8000 (DREAM_API_PORT)
     uvicorn api.main:app --port 8000
 
-Endpoints (all read-only):
+Legacy dashboard endpoints:
     GET /api/health                 -> {"ok": true}
     GET /api/tasks                  -> [{id, goal, status, rounds, findings, created_at}]
     GET /api/dashboard?task=<id>    -> Dashboard (see frontend/src/lib/types.ts)
+
+Agent/profile/prompt/binding/MCP/trigger/conversation routes live in api.registry.
+They require DREAM_API_TOKEN. Task creation/admission routes live in api.tasks;
+Pause/Resume/Stop use durable DB commands. api.graphs exposes authenticated global/task
+graphs, details and history. api.data, api.events and api.operations provide complete
+read/export, durable SSE and manual Reporter/Retester job endpoints. UI and additional
+Weaver-specific orchestration modes are separate work.
 """
 from __future__ import annotations
 
 import os
 import re
+import asyncio
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 
 from dream.config import CONFIG
@@ -34,18 +43,60 @@ _pool = None
 async def lifespan(app: FastAPI):
     global _pool
     _pool = await create_pool(CONFIG.pg_dsn)  # reuses dream's pool (applies schema.sql)
+    app.state.pool = _pool
+    async with _pool.acquire() as con:
+        await con.execute('INSERT INTO execution_limits(singleton,tasks,operations) VALUES(true,$1,$2) ON CONFLICT(singleton) DO UPDATE SET tasks=$1,operations=$2',CONFIG.max_tasks,CONFIG.max_operations)
+    app.state.agent_runs = set()
+    from dream.registry_jobs import service
+    scheduler = asyncio.create_task(service(_pool)) if os.environ.get('DREAM_API_TOKEN') else None
+    from dream.task_manager import service as task_service
+    manager = asyncio.create_task(task_service(_pool, max_tasks=CONFIG.max_tasks)) if os.environ.get('DREAM_API_TOKEN') else None
+    from dream.operation_jobs import service as operation_service
+    operations = asyncio.create_task(operation_service(_pool)) if os.environ.get('DREAM_API_TOKEN') else None
+    from dream.task_chat import service as chat_service
+    app.state.chat_service_status = {'state':'starting' if os.environ.get('DREAM_API_TOKEN') else 'disabled'}
+    chats = asyncio.create_task(chat_service(_pool, status=app.state.chat_service_status)) if os.environ.get('DREAM_API_TOKEN') else None
+    app.state.chat_service = chats
     try:
         yield
     finally:
+        runs = [*app.state.agent_runs, *([scheduler] if scheduler else []), *([manager] if manager else []), *([operations] if operations else []), *([chats] if chats else [])]
+        for run in runs:
+            run.cancel()
+        await asyncio.gather(*runs, return_exceptions=True)
         await _pool.close()
         _pool = None
 
 
 app = FastAPI(title="Dream Dashboard API", lifespan=lifespan)
+from .registry import router, conflict_handler
+from dream.recovery import TaskBusy
+import asyncpg
+app.include_router(router)
+from .tasks import router as task_router
+app.include_router(task_router)
+from .graphs import router as graph_router, not_found_handler
+from dream.graph_reader import GraphNotFound
+app.include_router(graph_router)
+app.add_exception_handler(GraphNotFound, not_found_handler)
+from .data import router as data_router
+from .events import router as event_router
+from .operations import router as operation_router
+app.include_router(data_router)
+app.include_router(event_router)
+app.include_router(operation_router)
+from .task_chat import router as task_chat_router
+app.include_router(task_chat_router)
+from .overview import router as overview_router
+app.include_router(overview_router)
+app.add_exception_handler(ValueError, conflict_handler)
+app.add_exception_handler(TaskBusy, conflict_handler)
+app.add_exception_handler(asyncpg.PostgresError, conflict_handler)
 
 # Dev-friendly CORS: the dashboard runs on a different origin (localhost:8386).
 app.add_middleware(
-    CORSMiddleware, allow_origins=["*"], allow_methods=["GET"], allow_headers=["*"]
+    CORSMiddleware, allow_origins=["http://localhost:8386", "http://127.0.0.1:8386"],
+    allow_methods=["GET","POST","PUT","PATCH","DELETE"], allow_headers=["Authorization","Content-Type","Last-Event-ID"]
 )
 
 
@@ -55,8 +106,16 @@ def _target_from_goal(goal: str) -> str | None:
 
 
 @app.get("/api/health")
-async def health() -> dict:
-    return {"ok": True}
+async def health(request: Request):
+    status = getattr(request.app.state, 'chat_service_status', None)
+    if status is None:
+        return {'ok': True}
+    state = status['state']
+    runner = getattr(request.app.state, 'chat_service', None)
+    if runner is not None and runner.done():
+        state = 'stopped'
+    ready = state in ('running','disabled')
+    return JSONResponse({'ok':ready,'services':{'mainagent':state}},status_code=200 if ready else 503)
 
 
 @app.get("/api/tasks")
@@ -66,7 +125,7 @@ async def tasks() -> list[dict]:
             "SELECT e.id, e.goal, e.status, e.round_no, e.created_at, "
             "  (SELECT count(*) FROM exploration_nodes n "
             "   WHERE n.exploration_id=e.id AND n.kind='finding') AS findings "
-            "FROM explorations e ORDER BY e.id DESC"
+            "FROM explorations e WHERE NOT e.conversation_only ORDER BY e.id DESC"
         )
     return [
         {
@@ -85,7 +144,7 @@ async def tasks() -> list[dict]:
 async def dashboard(task: int | None = None) -> dict:
     async with _pool.acquire() as con:
         if task is None:
-            task = await con.fetchval("SELECT id FROM explorations ORDER BY id DESC LIMIT 1")
+            task = await con.fetchval("SELECT id FROM explorations WHERE NOT conversation_only ORDER BY id DESC LIMIT 1")
             if task is None:
                 raise HTTPException(status_code=404, detail="no tasks yet")
         trow = await con.fetchrow(

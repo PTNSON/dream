@@ -1,0 +1,168 @@
+"use client";
+import { useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import { taskRequest } from "@/lib/task-client";
+import type { Task } from "@/lib/task-types";
+import { DashboardSelect } from "../ui/dashboard-controls";
+import { TaskButton, TaskCheckbox, TaskDialog, TaskError } from "./task-ui";
+import styles from "./tasks.module.css";
+
+export function CreateTask({
+  open,
+  onOpenChange,
+  sourceTasks,
+}: {
+  open: boolean;
+  onOpenChange: (value: boolean) => void;
+  sourceTasks: Task[];
+}) {
+  const router = useRouter();
+  const [goal, setGoal] = useState("");
+  const [description, setDescription] = useState("");
+  const [workers, setWorkers] = useState("1");
+  const [start, setStart] = useState(false);
+  const [sources, setSources] = useState<string[]>([]);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const lock = useRef(false);
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    if (lock.current || !goal.trim()) return;
+    lock.current = true;
+    setPending(true);
+    setError(null);
+    try {
+      const task = await taskRequest<Task>("", {
+        method: "POST",
+        body: JSON.stringify({
+          goal: goal.trim(),
+          description,
+          workers: Number(workers),
+          start,
+          source_task_ids: sources,
+        }),
+      });
+      onOpenChange(false);
+      router.push(`/tasks/${String(task.id)}`);
+    } catch (cause) {
+      setError(
+        cause instanceof Error ? cause.message : "Could not create task.",
+      );
+    } finally {
+      lock.current = false;
+      setPending(false);
+    }
+  }
+  return (
+    <TaskDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title="Create task"
+      description="Define the objective and scope for the agents."
+      sheet
+      pending={pending}
+    >
+      <form className={styles.form} onSubmit={submit}>
+        <TaskError message={error} />
+        <div className={styles.field}>
+          <label htmlFor="task-goal">
+            Objective <span aria-hidden="true">*</span>
+          </label>
+          <textarea
+            id="task-goal"
+            className={styles.textarea}
+            value={goal}
+            onChange={(e) => setGoal(e.target.value)}
+            required
+            maxLength={100000}
+            rows={3}
+            placeholder="What should the agents investigate or verify?"
+            disabled={pending}
+          />
+        </div>
+        <div className={styles.field}>
+          <label htmlFor="task-description">Scope and instructions</label>
+          <textarea
+            id="task-description"
+            className={styles.textarea}
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            maxLength={100000}
+            rows={7}
+            placeholder="Targets, scope boundaries, constraints and any useful context."
+            disabled={pending}
+          />
+          <span className={styles.help}>
+            Include the allowed targets and any actions to avoid.
+          </span>
+        </div>
+        <div className={styles.field}>
+          <span className={styles.fieldLabel}>Worker concurrency</span>
+          <DashboardSelect
+            label="Worker concurrency"
+            value={workers}
+            onValueChange={setWorkers}
+            options={Array.from({ length: 32 }, (_, index) => index + 1).map(
+              (n) => ({
+                value: String(n),
+                label: `${n} ${n === 1 ? "worker" : "workers"}`,
+              }),
+            )}
+          />
+          <span className={styles.help}>
+            Maximum number of worker agents running at once for this task.
+          </span>
+        </div>
+        {sourceTasks.length > 0 && (
+          <div className={styles.field}>
+            <span className={styles.fieldLabel}>
+              Reference tasks{" "}
+              <span className={styles.muted}>Optional · up to 8</span>
+            </span>
+            <div className={styles.sourceList}>
+              {sourceTasks.map((task) => (
+                <TaskCheckbox
+                  key={String(task.id)}
+                  checked={sources.includes(String(task.id))}
+                  disabled={
+                    pending ||
+                    (!sources.includes(String(task.id)) && sources.length >= 8)
+                  }
+                  onCheckedChange={(checked) =>
+                    setSources((values) =>
+                      checked
+                        ? [...values, String(task.id)]
+                        : values.filter((id) => id !== String(task.id)),
+                    )
+                  }
+                  label={task.goal}
+                />
+              ))}
+            </div>
+            <span className={styles.help}>
+              Reuse context from selected tasks. This does not rerun them.
+            </span>
+          </div>
+        )}
+        <TaskCheckbox
+          checked={start}
+          onCheckedChange={setStart}
+          disabled={pending}
+          label="Start after creating"
+        />
+        <div className={styles.dialogFooter}>
+          <TaskButton disabled={pending} onClick={() => onOpenChange(false)}>
+            Cancel
+          </TaskButton>
+          <TaskButton
+            type="submit"
+            variant="primary"
+            disabled={pending || !goal.trim()}
+          >
+            {pending ? "Creating…" : start ? "Create & start" : "Create task"}
+          </TaskButton>
+        </div>
+      </form>
+    </TaskDialog>
+  );
+}

@@ -13,6 +13,7 @@ import asyncio
 import json
 import logging
 import os
+import uuid
 from time import monotonic
 from typing import Callable
 
@@ -21,9 +22,12 @@ from langgraph.errors import GraphRecursionError
 
 from .. import agents, prompts, proxy as proxymod, skillkit
 from ..config import CONFIG
+from ..budgets import recursion_limit
+from ..agent_logging import invoke_agent
 from ..execution import RunControl, execution_scope
 from ..reporter import synthesize_finding_report
 from ..storage import Store
+from ..recovery import TaskOwner, TaskBusy, RecoveryRequired, current_owner, worker_resume_input
 
 log = logging.getLogger("dream.engine")
 
@@ -66,6 +70,7 @@ class Engine:
         self._progress = -1                 # last findings+facts count (stagnation guard)
         self._stagnant = 0                  # consecutive rounds with no new finding/fact
         self._stop = asyncio.Event()
+        self._stop_reason = ""
         self._control = RunControl()
         self._settle_deadline: float | None = None
         self._planner_lock = asyncio.Lock()
@@ -115,6 +120,13 @@ class Engine:
 
     async def _report_finding(self, finding_id: int) -> None:
         try:
+            if isinstance(self.store, Store) and getattr(self.store, 'pool', None) is not None:
+                async with self.store.pool.acquire() as con:
+                    configured_trigger = await con.fetchval(
+                        "SELECT EXISTS(SELECT 1 FROM registry_triggers t JOIN registry_agents a ON a.key=t.agent_key "
+                        "WHERE t.agent_key='reporter' AND t.event='finding.created' AND t.enabled AND a.enabled)")
+                if configured_trigger:
+                    return  # registry job owns automatic reporting; avoid the legacy callback duplicate
             async with self._report_slots:
                 # Reporter only reads evidence/saves prose and owns a separate bounded
                 # session. A completed testing run must not block its save tools.
@@ -151,10 +163,21 @@ class Engine:
             self._triggers.append(trigger)
         self._notify.set()
 
-    async def run(self) -> None:
+    async def run(self, *, resume: bool = False) -> None:
+        if current_owner() is not None and current_owner().store is not self.store:
+            raise TaskBusy('Engine must use the active owner Store; create a separate owned run for another task')
+        if current_owner() is None and getattr(self.store, 'pool', None) is not None:
+            async with TaskOwner(self.store, resume=resume):
+                await self._run_controlled()
+        else:
+            await self._run_controlled()
+
+    async def _run_controlled(self) -> None:
         """Start the planner loop + worker pool and run until the task is terminal."""
-        self._control.deadline = (monotonic() + CONFIG.deadline_seconds
-                                  if CONFIG.deadline_seconds > 0 else None)
+        owner = current_owner()
+        remaining = await owner.prepare_budget() if owner else (CONFIG.deadline_seconds if CONFIG.deadline_seconds > 0 else None)
+        self._control.deadline = monotonic() + remaining if remaining is not None else None
+        self._control.owner_guard = owner.execution_allowed if owner else None
         with execution_scope(self._control):
             try:
                 await self._run()
@@ -170,19 +193,42 @@ class Engine:
         # Prompts come straight from the code constants (edit code -> applies next run).
         self._worker_body = prompts.WORKER_SYSTEM
         planner_body = prompts.PLANNER_SYSTEM
-        self._planner = agents.build_planner_agent(
-            self.store, _fmt_goal(planner_body, self.goal), self._taskdir,
-            skill_names=skills_planner, kill_work=self.kill_work, steer_work=self.steer_work)
+        owner = current_owner()
+        if owner and owner.resume:
+            # An expired task never receives a fresh work or grace budget on restart.
+            if self._control.deadline is not None and monotonic() >= self._control.deadline:
+                async with self.store.pool.acquire() as con:
+                    await con.execute("UPDATE exploration_nodes SET state='exhausted',owner=NULL,completed_at=now(), "
+                                      "blocked_reason='task expired while interrupted' WHERE exploration_id=$1 "
+                                      "AND kind='intent' AND state IN ('open','running')", self.store.exp_id)
+                await self.store.set_status('timeout' if await self.store.has_open_goal() else 'achieved')
+                return
+            await self._recover_intents(owner)
+            self._constraints = await self.store.constraint_block()
+        completed = await self._complete_goals()
+        if not completed:
+            self._planner = agents.build_planner_agent(
+                self.store, _fmt_goal(planner_body, self.goal), self._taskdir,
+                skill_names=skills_planner, kill_work=self.kill_work, steer_work=self.steer_work)
+        if owner and owner.resume and CONFIG.auto_report:
+            for fid in await self.store.confirmed_finding_ids():
+                finding = await self.store.get_finding(fid)
+                if finding.get('report_status') != 'current':
+                    self._reports[fid] = asyncio.create_task(self._report_finding(fid))
+        if completed:
+            await self._schedule_registry_jobs()
+            await self._finish_reports()
+            return
         # Recording MITM proxy: capture ALL tool traffic as evidence (best-effort).
         proxy_on = False
         if CONFIG.proxy_enabled:
             try:
                 scope_policy = await self.store.scope_policy()
-                await proxymod.start_proxy(self.store, CONFIG.proxy_port, CONFIG.proxy_confdir,
+                proxy_settings = await proxymod.start_proxy(self.store, CONFIG.proxy_port, CONFIG.proxy_confdir,
                                            scope_policy=scope_policy)
                 proxy_on = True
-                log.info("[proxy] recording on 127.0.0.1:%d (scope rules: %s)",
-                         CONFIG.proxy_port, [r.value for r in scope_policy.rules])
+                log.info("[proxy] recording on %s (scope rules: %s)",
+                         proxy_settings['_URL'], [r.value for r in scope_policy.rules])
             except Exception:  # noqa: BLE001 — fall back to tool-layer evidence
                 log.exception("[proxy] failed to start; using tool-layer evidence instead")
         self.notify()  # kick the first planning round
@@ -193,6 +239,10 @@ class Engine:
                     loops.append(tg.create_task(self._worker_loop(f"work#{i + 1}")))
                 loops.append(tg.create_task(self._watch_terminal()))
                 loops.append(tg.create_task(self._deadline_coordinator()))
+                if isinstance(self.store, Store) and getattr(self.store, 'pool', None) is not None:
+                    loops.append(tg.create_task(self._registry_loop()))
+                    if issubclass(type(self.store), Store):
+                        loops.append(tg.create_task(self._operator_loop()))
                 try:
                     await self._stop.wait()
                 finally:
@@ -205,40 +255,111 @@ class Engine:
                         task.cancel()  # Also release loops waiting on a DB query/backoff.
         finally:
             try:
+                if isinstance(self.store, Store) and getattr(self.store, 'pool', None) is not None and not asyncio.current_task().cancelling():
+                    try:
+                        await self._schedule_registry_jobs()
+                    except Exception:
+                        log.exception('Could not schedule remaining registry jobs; persisted events remain available')
                 await self._finish_reports()
             finally:
                 if proxy_on:
                     await proxymod.stop_proxy()
 
-    async def retest(self, finding_id: int) -> list | None:
+    async def _schedule_registry_jobs(self):
+        if not isinstance(self.store, Store) or getattr(self.store, 'pool', None) is None:
+            return
+        from ..registry_jobs import enqueue, claim, run_job
+        await enqueue(self.store.pool)
+        while (job := await claim(self.store)) is not None:
+            self._reports[-job['id']] = asyncio.create_task(run_job(self.store, job), name=f"registry-job-{job['id']}")
+
+    async def _registry_loop(self):
+        while not self._stop.is_set():
+            try:
+                await self._schedule_registry_jobs()
+            except Exception:
+                log.exception('Registry scheduling failed; retrying persisted events')
+            await asyncio.sleep(0.5)
+
+    async def _operator_loop(self):
+        from ..task_directives import deliver
+        while not self._stop.is_set():
+            try:
+                await deliver(self)
+            except Exception:
+                log.exception('Operator directive delivery failed; retrying persisted commands')
+            await asyncio.sleep(0.2)
+
+    async def _recover_intents(self, owner) -> None:
+        """Restore worker conversations; pending tools no longer require manual skip."""
+        for iid in owner.candidates:
+            intent = await self.store.node_detail(iid)
+            worker = agents.build_worker_agent(self.store, iid, 'recovery', self._domain(iid),
+                self._intent_dir(iid), self._worker_system(intent), skill_names=self._skills_worker)
+            config = {'configurable': {'thread_id': f'intent-{iid}'}}
+            try:
+                async with asyncio.timeout(10):
+                    snapshot = await worker.aget_state(config)
+                exists = bool(snapshot.config.get('configurable', {}).get('checkpoint_id'))
+                if not exists:
+                    async with self.store.pool.acquire() as con:
+                        await con.execute("UPDATE exploration_nodes SET payload=payload-'_resume_pending' WHERE id=$1", iid)
+                elif not snapshot.next:
+                    await self.store.cas_intent_state(iid, 'open', 'done', blocked_reason='recovered completed checkpoint')
+            except (ValueError, asyncio.TimeoutError) as error:
+                raise RecoveryRequired(f'cannot read checkpoint for intent #{iid}; use the original runtime and database') from error
+
+    async def retest(self, finding_id: int, notes: str = '') -> list | None:
+        if current_owner() is not None and current_owner().store is not self.store:
+            raise TaskBusy('Retester must use the active owner Store')
+        if current_owner() is None and getattr(self.store, 'pool', None) is not None:
+            async with TaskOwner(self.store, auxiliary=True):
+                return await self._retest(finding_id, notes)
+        return await self._retest(finding_id, notes)
+
+    async def _retest(self, finding_id: int, notes: str = '') -> list | None:
         """Run the retester agent once against one finding; return its retest history."""
         finding = await self.store.get_finding(finding_id)
         if finding is None:
             return None
         self._constraints = await self.store.constraint_block()
         retester_body = prompts.RETESTER_SYSTEM
-        agent = agents.build_retester_agent(
-            self.store, finding_id, self._domain(finding_id),
-            os.path.join(self._taskdir, f"retest{finding_id}"), retester_body)
         payload = finding.get("payload") or {}
         prompt = self._constraints + (
             "[Finding to re-verify]:\n"
             f"{json.dumps(payload, ensure_ascii=False)}\n"
             f"Finding id: {finding_id}. Reproduce the original steps and conclude with conclude_retest."
         )
-        config = {"recursion_limit": CONFIG.max_turns,
-                  "configurable": {"thread_id": f"retest-{finding_id}"}}
+        if notes:prompt += '\nOperator retest notes (within the existing scope):\n' + notes
+        config = {"recursion_limit": recursion_limit(CONFIG.max_turns),
+                  "configurable": {"thread_id": f"retest-{finding_id}-{uuid.uuid4().hex}"}}
         budget = (CONFIG.run_timeout_seconds if CONFIG.run_timeout_seconds > 0
                   else CONFIG.planner_timeout_seconds)
-        control = RunControl(deadline=monotonic() + budget)
+        control = RunControl(deadline=monotonic() + budget if budget > 0 else None)
+        sessions = []
+        interruption = ''
         try:
+            agent = agents.build_retester_agent(
+                self.store, finding_id, self._domain(finding_id),
+                os.path.join(self._taskdir, f"retest{finding_id}"), retester_body)
             with execution_scope(control):
                 async with asyncio.timeout_at(control.deadline):
-                    await agent.ainvoke({"messages": [HumanMessage(prompt)]}, config=config)
+                    await invoke_agent(agent, {"messages": [HumanMessage(prompt)]}, store=self.store,
+                                       role="retester", node_id=finding_id, config=config, durability='sync',
+                                       on_session=sessions.append)
         except (GraphRecursionError, asyncio.TimeoutError):
-            log.warning("[retester] finding #%d reached its time/step limit; no verdict is inferred", finding_id)
+            interruption = 'Retester time/step limit reached; verification could not be completed.'
+            log.warning("[retester] finding #%d reached its time/step limit; recording cannot_confirm", finding_id)
+        except asyncio.CancelledError:
+            interruption = 'Retester cancelled before successful completion.'
+            raise
+        except Exception as error:
+            interruption = f'Retester failed: {type(error).__name__}: {str(error)[:300]}'
+            log.exception('[retester] finding #%d failed; recording cannot_confirm', finding_id)
         finally:
             control.stopped = True
+            async with asyncio.timeout(5):
+                await self.store.finalize_retest(finding_id, sessions[0] if sessions else None, interruption)
         return await self.store.list_retests(finding_id)
 
     # ---- loops -----------------------------------------------------------
@@ -246,18 +367,32 @@ class Engine:
     async def _watch_terminal(self) -> None:
         while not self._stop.is_set():
             if (await self.store.status()) != "open":
-                self._stop.set()
-                self._control.stopped = True
+                self._stop_execution()
                 if self._planner_task is not None:
                     self._planner_task.cancel()
-                for task in list(self._work.values()):
-                    task.cancel()
-                self._notify.set()
                 return
             await asyncio.sleep(1.0)
 
+    def _stop_execution(self, reason: str = "") -> None:
+        if reason:
+            self._stop_reason = reason
+        self._control.stopped = True
+        self._stop.set()
+        self._notify.set()
+        for task in list(self._work.values()):
+            task.cancel()
+
+    async def _complete_goals(self) -> bool:
+        if not await self.store.complete_if_goals_met():
+            return False
+        # Match Weaver: save success, close admission and cancel active workers
+        # immediately, without waiting for the frontier or the terminal poll.
+        self._stop_execution("all goals met")
+        log.info("task %s complete (all goals met)", self.store.exp_id)
+        return True
+
     async def _deadline_coordinator(self) -> None:
-        if CONFIG.deadline_seconds <= 0:
+        if self._control.deadline is None:
             return
         try:
             remaining = (max(0.0, self._control.deadline - monotonic())
@@ -270,7 +405,9 @@ class Engine:
             return
         self._settling = True
         self._control.wrapping_up = True
-        self._settle_deadline = monotonic() + CONFIG.settle_timeout_seconds
+        owner = current_owner()
+        grace = await owner.wrapup_remaining() if owner else CONFIG.settle_timeout_seconds
+        self._settle_deadline = monotonic() + grace
         # Interrupt an ordinary planner round before the final assessment. Worker main
         # invocations are clamped to the task deadline and then enter save-only settlement.
         if self._planner_task is not None:
@@ -308,14 +445,16 @@ class Engine:
         async with self._planner_lock:
             if self._stop.is_set() or (self._settling and not final):
                 return
-            budget = CONFIG.planner_timeout_seconds
+            budget = CONFIG.planner_timeout_seconds or None
             if final:
-                budget = min(budget, self._wrapup_budget())
+                remaining = self._wrapup_budget()
+                budget = min(budget, remaining) if budget is not None else remaining
             elif self._control.deadline is not None:
-                budget = min(budget, max(0.0, self._control.deadline - monotonic()))
-            if budget <= 0:
+                remaining = max(0.0, self._control.deadline - monotonic())
+                budget = min(budget, remaining) if budget is not None else remaining
+            if budget is not None and budget <= 0:
                 return
-            control = RunControl(deadline=monotonic() + budget, parent=self._control,
+            control = RunControl(deadline=monotonic() + budget if budget is not None else None, parent=self._control,
                                  wrapping_up=final)
             with execution_scope(control):
                 task = asyncio.create_task(self._run_round())
@@ -353,6 +492,8 @@ class Engine:
     async def _run_round(self) -> None:
         if (await self.store.status()) != "open":
             return
+        if await self._complete_goals():
+            return
         if not await self.store.has_open_goal():  # goalless: finish by frontier exhaustion
             self._triggers.clear()
             if not await self.store.has_active_intent():
@@ -373,7 +514,7 @@ class Engine:
             log.exception("cold-graph maintenance failed")
         triggers = self._triggers
         self._triggers = []
-        overview = await self.store.graph_overview()
+        overview = await self.store.context_overview() if issubclass(type(self.store), Store) else await self.store.graph_overview()
 
         # Stagnation guard: if the run has produced results and then goes N rounds with no
         # new finding/fact AND no worker still in-flight, it is churning (re-dispatching
@@ -404,17 +545,18 @@ class Engine:
 
         prompt = self._render_round(overview, triggers, todos)
         try:
-            await self._planner.ainvoke({"messages": [HumanMessage(prompt)]},
-                                        config={"recursion_limit": CONFIG.max_turns})
+            await invoke_agent(self._planner, {"messages": [HumanMessage(prompt)]}, store=self.store,
+                               role="planner", phase="final" if self._settling else f"round-{self._round}",
+                               config={"recursion_limit": recursion_limit(CONFIG.max_turns)})
         except GraphRecursionError:
             log.warning("[planner] round %d hit step budget", self._round)
 
-        if not await self.store.has_open_goal() and not await self.store.has_active_intent():
-            await self.store.set_status("achieved")
-            log.info("task %s complete (all goals met)", self.store.exp_id)
+        await self._complete_goals()
 
     async def _worker_loop(self, name: str) -> None:
         while not self._stop.is_set():
+            if (await self.store.status()) != "open":
+                return
             if self._settling:  # deadline reached: active workers wrap up, no new claims
                 await asyncio.sleep(1.0)
                 continue
@@ -462,25 +604,36 @@ class Engine:
             if not self._control.active():
                 state, reason = "exhausted", "task budget ended before this intent started"
                 return
-            overview = await self.store.graph_overview()
+            if intent.get('run_remaining_seconds') is not None and intent['run_remaining_seconds'] <= 0:
+                state, reason = 'exhausted', 'original intent time budget expired'
+                return
+            overview = await self.store.context_overview() if issubclass(type(self.store), Store) else await self.store.graph_overview()
             system_prompt = self._worker_system(intent)
             worker = agents.build_worker_agent(
                 self.store, iid, name, self._domain(iid), self._intent_dir(iid), system_prompt,
                 skill_names=self._skills_worker,
                 on_finding_recorded=lambda fid, title: self._on_finding(iid, title, fid),
                 drain_steer=lambda: self._drain_steer(iid))
-            config = {"recursion_limit": CONFIG.max_turns,
+            config = {"recursion_limit": recursion_limit(CONFIG.max_turns),
                       "configurable": {"thread_id": f"intent-{iid}"}}
             deadline = self._control.deadline
-            if CONFIG.run_timeout_seconds > 0:
-                own_deadline = monotonic() + CONFIG.run_timeout_seconds
+            remaining = intent.get('run_remaining_seconds') if 'run_remaining_seconds' in intent else (
+                CONFIG.run_timeout_seconds if CONFIG.run_timeout_seconds > 0 else None)
+            if remaining is not None:
+                own_deadline = monotonic() + remaining
                 deadline = min(deadline, own_deadline) if deadline is not None else own_deadline
             control = RunControl(deadline=deadline, parent=self._control)
             try:
                 with execution_scope(control):
                     async with asyncio.timeout_at(deadline):
-                        await worker.ainvoke({"messages": [HumanMessage(self._worker_input(overview))]},
-                                             config=config)
+                        resuming = bool((intent.get('payload') or {}).get('_resume_pending'))
+                        if resuming:
+                            snapshot = await worker.aget_state(config)
+                            inputs = worker_resume_input(snapshot.values.get('messages', []))
+                        else:
+                            inputs = {"messages": [HumanMessage(self._worker_input(overview))]}
+                        await invoke_agent(worker, inputs, store=self.store, role="worker", node_id=iid,
+                                           phase='resume' if resuming else 'run', config=config, durability='sync')
                 # A run finishing after the cutoff is not a normally completed intent.
                 if not control.active():
                     state, reason = "exhausted", "run budget ended"
@@ -500,6 +653,8 @@ class Engine:
             await self._save_intent_state(name, intent, state, reason)
 
     def _interrupted_state(self) -> tuple[str, str]:
+        if self._stop_reason == "all goals met":
+            return "stopped", "task completed: all goals met"
         expired = self._settling or (self._control.deadline is not None
                                      and monotonic() >= self._control.deadline)
         return ("exhausted", "task budget ended") if expired else ("stopped", "worker cancelled")
@@ -508,7 +663,8 @@ class Engine:
         iid = intent["id"]
         try:
             async with asyncio.timeout(5):
-                ok = await self.store.cas_intent_state(iid, "running", state, blocked_reason=reason)
+                ok = await self.store.cas_intent_state(iid, "running", state, blocked_reason=reason,
+                                                       recoverable=state == 'stopped' and self._control.stopped)
                 facts = await self.store.facts_yielded(iid)
                 log.info("[%s] intent #%d -> %s (facts=%s, cas=%s)", name, iid, state, facts, ok)
                 self.notify({"kind": "done", "intent_id": iid,
@@ -532,7 +688,9 @@ class Engine:
             control = RunControl(parent=self._control, wrapping_up=True)
             with execution_scope(control):
                 async with asyncio.timeout(budget):
-                    await worker.ainvoke({"messages": [HumanMessage(prompts.SETTLE_WRAPUP)]}, config=cfg)
+                    await invoke_agent(worker, {"messages": [HumanMessage(prompts.SETTLE_WRAPUP)]},
+                                       store=self.store, role="worker", node_id=intent_id,
+                                       phase="settlement", config=cfg, durability='sync')
         except (asyncio.TimeoutError, GraphRecursionError):
             log.warning("[%s] settlement reached its time/step limit for intent #%d", name, intent_id)
         except Exception:  # noqa: BLE001 — settlement is best-effort
@@ -554,6 +712,8 @@ class Engine:
                                  f"-> {t.get('state')}; new fact ids: {t.get('facts')}")
                 elif t.get("kind") == "finding":
                     parts.append(f"- intent #{t['intent_id']} reported a finding: {t.get('summary','')}")
+                elif t.get('kind') == 'operator':
+                    parts.append(f"- operator directive #{t.get('directive_id')}: {t.get('message','')}")
         else:
             parts.append("[Heartbeat wake: no specific change signal; review running work "
                          "and whether new directions are needed.]")

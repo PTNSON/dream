@@ -4,29 +4,28 @@ from __future__ import annotations
 from langchain_core.tools import StructuredTool
 
 from ..storage import Store
+from .task_inputs import GoalInput, ConstraintInput
 
 
 def make_goals_tools(store: Store) -> list:
-    async def set_constraints(constraints: list[dict]) -> str:
+    async def set_constraints(constraints: list[ConstraintInput]) -> str:
         """constraints: a list of {type, text, reason?} where type is 'deny' or 'allow'."""
         n = 0
         for c in constraints:
-            if c.get("text"):
-                await store.add_constraint(c.get("type", "deny"), c["text"], c.get("reason", ""))
-                n += 1
+            await store.add_constraint(c.type, c.text, c.reason)
+            n += 1
         return f"{n} constraint(s) registered"
 
     async def add_task_scope(kind: str, value: str, reason: str = "") -> str:
         """kind: url|host_port|root_domain|subdomain|ip|cidr. URL keeps scheme/host/port."""
         return await store.add_task_scope(kind, value, reason)
 
-    async def set_goals(goals: list[dict]) -> str:
+    async def set_goals(goals: list[GoalInput]) -> str:
         """goals: a list of {text, vulnclass?}. Each is one final, verifiable outcome."""
         n = 0
         for g in goals:
-            if g.get("text"):
-                await store.add_goal(g["text"], g.get("vulnclass", ""))
-                n += 1
+            await store.add_goal(g.text, g.vulnclass)
+            n += 1
         return f"{n} goal(s) registered"
 
     return [

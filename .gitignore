@@ -13,3 +13,8 @@ venv/
 # Runtime artifacts (proxy CA + scratch — never commit)
 dream-work/
 dream-proxy/
+out/*.jsonl
+out/.*.jsonl.*.tmp
+
+# Local backend services and database files
+backend/.runtime/

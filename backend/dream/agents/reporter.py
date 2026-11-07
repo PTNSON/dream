@@ -8,11 +8,9 @@ from ..prompts.reporter import REPORTER_SYSTEM
 from ..storage import Store
 from ..tools import harden
 from ..tools.reporter import make_reporter_tools
+from ..agent_runtime import configured_agent
 
 
 def build_reporter_agent(store: Store, finding_id: int | None = None):
-    return create_react_agent(
-        get_model(),
-        harden(make_reporter_tools(store, finding_id)),
-        prompt=REPORTER_SYSTEM,
-    )
+    return configured_agent(store, 'reporter', REPORTER_SYSTEM,
+                            make_reporter_tools(store, finding_id), get_model)

@@ -54,7 +54,7 @@ class TraceMixin:
                 rows = await con.fetch(
                     "SELECT id, node_id, worker, kind, summary, detail, created_at FROM activity "
                     "WHERE exploration_id=$1 AND node_id=$2 AND id=ANY($3::bigint[]) "
-                    "AND kind IS DISTINCT FROM 'thinking' ORDER BY id",
+                    "AND kind IS DISTINCT FROM 'thinking' AND kind IS DISTINCT FROM 'usage' ORDER BY id",
                     self.exp_id, intent_id, ids)
                 by_id = {r["id"]: dict(r) for r in rows}
                 if set(ids) != set(by_id):
@@ -64,7 +64,7 @@ class TraceMixin:
             rows = await con.fetch(
                 "SELECT id, node_id, worker, kind, summary, created_at FROM activity "
                 "WHERE exploration_id=$1 AND node_id=$2 AND id>$3 "
-                "AND kind IS DISTINCT FROM 'thinking' "
+                "AND kind IS DISTINCT FROM 'thinking' AND kind IS DISTINCT FROM 'usage' "
                 "AND (COALESCE(summary,'') ILIKE $4 OR COALESCE(detail,'') ILIKE $4) "
                 "ORDER BY id LIMIT $5",
                 self.exp_id, intent_id, after_id, literal_contains(query), limit + 1)

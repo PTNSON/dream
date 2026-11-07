@@ -9,3 +9,6 @@ dream-proxy/
 report-*.md
 skills/api-recon/scripts/node_modules/
 .env
+.env.*
+.runtime/
+.pytest_cache/

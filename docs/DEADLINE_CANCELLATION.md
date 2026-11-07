@@ -2,6 +2,10 @@
 
 Ngày cập nhật: 2026-10-31. Áp dụng cho bản `dream#2/dream`.
 
+> Ghi chú 2026-11-03: phần phục hồi/ownership và deadline persisted được bổ sung ở
+> [TASK_RECOVERY.md](TASK_RECOVERY.md). Nội dung gói 2 dưới đây giữ mốc triển khai cũ;
+> hạn chế "chưa có khôi phục" đã được cải thiện trong phạm vi CLI task mới.
+
 ## Những gì đã sửa
 
 - Khi hết giờ, Dream ngừng giao và nhận intent mới. Việc kiểm tra lại thời gian
@@ -29,13 +33,16 @@ Ngày cập nhật: 2026-10-31. Áp dụng cho bản `dream#2/dream`.
 
 | Biến | Mặc định | Tác dụng |
 | --- | --- | --- |
-| `DREAM_DEADLINE` | 1800 giây | Thời gian chạy task; `0` vẫn là không giới hạn. Đồng hồ bắt đầu khi vào Engine. |
-| `DREAM_RUN_TIMEOUT` | 600 giây | Thời gian chạy một intent; cũng là giới hạn phiên Retester. |
-| `DREAM_PLANNER_TIMEOUT` | 120 giây | Giới hạn mỗi lượt Planner và bước tách goal; là giới hạn Retester nếu `DREAM_RUN_TIMEOUT <= 0`. |
+| `DREAM_DEADLINE` | 0 | Không tự timeout toàn task. Khi đặt số dương, đồng hồ bắt đầu khi vào Engine. |
+| `DREAM_RUN_TIMEOUT` | 1200 giây | Giới hạn một intent; không phải toàn task. `0` tắt giới hạn này. |
+| `DREAM_PLANNER_TIMEOUT` | 0 | Không cắt riêng Planner; nếu task có deadline thì Planner vẫn chịu deadline đó. |
 | `DREAM_SETTLE_TIMEOUT` | 60 giây | Cửa sổ lưu kết quả sau deadline; cũng giới hạn một lần Worker lưu cuối khi hết budget riêng. |
 
-Hai biến mới `DREAM_PLANNER_TIMEOUT`, `DREAM_SETTLE_TIMEOUT` phải là số hữu hạn,
-lớn hơn 0. Đã thêm vào `.env.example` và truyền vào service `dream` trong compose.
+Từ 2026-11-06, các giới hạn tùy chọn nhận số hữu hạn không âm, `0` là không giới hạn.
+`DREAM_MAX_TURNS=0` không cắt agent theo số bước; `DREAM_STAGNATION_ROUNDS=0` tắt
+điều kiện dừng sau một số lượt idle không có fact mới. Settlement vẫn phải hữu hạn
+và lớn hơn 0. Registry cũng hỗ trợ `max_turns=0` và `run_seconds=0`; cấu hình riêng
+đã lưu không tự bị ghi đè khi migrate schema. Planner mới được seed với run_seconds=0.
 
 Lượt Planner/Worker thông thường bị chặn theo cả thời gian riêng và deadline task.
 Sau deadline, Worker được chờ tối đa 2/3 phần thời gian lưu cuối còn lại; sau đó huỷ

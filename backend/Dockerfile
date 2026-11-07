@@ -31,4 +31,5 @@ ENV DREAM_WORKDIR=/app/dream-work \
 
 # Default command prints usage; run a task with:
 #   docker compose run --rm dream python -m dream.main --goal "..."
+ENTRYPOINT ["python", "/app/docker_entrypoint.py"]
 CMD ["python", "-m", "dream.main", "--help"]

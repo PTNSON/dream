@@ -1,6 +1,41 @@
 # Rà soát core Dream so với ScopeWeaver
 
+> Ma trận dưới là audit lịch sử 2026-10-31, không phải trạng thái hiện tại. Đối chiếu
+> lại source sau các gói đã triển khai, đủ 32 nhóm và khác biệt còn lại, nằm tại
+> [WEAVER_IMPLEMENTATION_REVIEW_2026-11-03.md](WEAVER_IMPLEMENTATION_REVIEW_2026-11-03.md).
+
 Ngày đánh giá: **2026-10-31**, múi giờ Asia/Saigon.
+
+> **Cập nhật 2026-11-03 — liên kết finding/bằng chứng:** Optional refs, ordered snapshots,
+> atomic finding+bindings, append version và reader/export riêng theo finding đã có.
+> Đối chiếu source Weaver và khác biệt lưu trữ tại
+> [FINDING_EVIDENCE_CONTRACTS.md](FINDING_EVIDENCE_CONTRACTS.md). Chưa có edit/reorder/GC,
+> report freshness hay thay coverage; không thay ma trận lịch sử bên dưới.
+
+> **Cập nhật 2026-11-03 — Retester:** Có kết quả tool mới theo phiên làm proof,
+> điều kiện fixed/đối chứng/auth, kết luận staged rồi chốt cùng trạng thái finding,
+> lỗi/timeout/cancel thành cannot_confirm; tái hiện lại re-confirm finding. Xem
+> [RETEST_CONTRACTS.md](RETEST_CONTRACTS.md). Chưa tự chứng minh nội dung proof,
+> đổi coverage hoặc làm report freshness; ma trận audit bên dưới vẫn là mốc cũ.
+
+> **Cập nhật 2026-11-03 — khôi phục task:** Task mới có checkpoint Worker PostgreSQL,
+> owner lock/fence, thời hạn lưu DB và CLI resume. Policy mới theo Weaver: bỏ tail tool
+> thiếu kết quả rồi cho model tiếp tục, không yêu cầu review/skip thủ công.
+> Đã kiểm bằng kill process/container và giữ nguyên Fact đã commit. Xem
+> [TASK_RECOVERY.md](TASK_RECOVERY.md). Chưa có API lifecycle/pause, legacy resume,
+> exactly-once side effects hoặc checkpoint migration qua runtime khác.
+
+> **Cập nhật 2026-11-03 — lịch sử agent:** Đã thêm bảng phiên/sự kiện operator riêng,
+> ghi model/tool cho Goals/Planner/Worker/Reporter/Retester qua CLI/Engine, xem trực
+> tiếp `--trace` và đọc lại `--logs` có cursor/filter intent. Xem
+> [AGENT_HISTORY.md](AGENT_HISTORY.md). C21 được cải thiện; không thay checkpoint RAM,
+> chưa có resume/API trace hoặc bảo đảm ghi log không mất khi DB/process lỗi.
+
+> **Cập nhật 2026-11-03 — Docker và việc tiếp theo:** Compose đã giữ workdir/proxy CA
+> ra host và truyền cờ Reporter/timeout/số Worker; đã kiểm tra bằng hai container tạm.
+> Hội thoại vẫn trong RAM, chưa có khôi phục task hay API điều khiển mới. Thứ tự
+> triển khai và điều kiện hoàn thành tại [CORE_NEXT_STEPS_2026-11-03.md](CORE_NEXT_STEPS_2026-11-03.md).
+> Ma trận dưới vẫn là snapshot audit ngày 2026-10-31.
 
 > **Cập nhật sau audit — Gói 3 (2026-10-31):** Đã giữ scheme/host/port của URL,
 > thêm rule host_port/CIDR, chặn HTTP khi scope trống và kiểm tra từng redirect.

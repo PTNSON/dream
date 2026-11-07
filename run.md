@@ -1,115 +1,121 @@
-# Dream — Lệnh chạy nhanh
+# Chạy Dream bằng Docker
 
-Chạy từ thư mục gốc `dream/` (nơi có `docker-compose.yml`).
+## Khởi động
 
----
+Cài Docker Desktop (Windows/macOS) hoặc Docker Engine + Compose v2 trở lên (Linux).
+Mở terminal tại thư mục chứa `docker-compose.yml`, chạy:
 
-## 1. Chuẩn bị (lần đầu)
-
-```bash
-# tạo .env từ mẫu, điền API key + model
-cp .env.example .env
+```sh
+docker compose up -d --build
 ```
 
-Mở `.env` điền (DeepSeek ví dụ):
+Đợi build lần đầu, rồi mở **http://localhost:8386**. Lệnh này chạy PostgreSQL, API,
+frontend production và bước khởi tạo token nội bộ. Không cần cài Node.js/Python trên
+máy, tạo database hay tự ghép token UI/API. Không kèm target lab.
 
-```
-DREAM_MODEL=openai:deepseek-flash
-DREAM_LLM_BASE_URL=https://api.deepseek.com
-DREAM_LLM_API_KEY=sk-...
-```
+Có thể dùng `runfrontend.bat` trên Windows hoặc `bash runfrontend.sh` trên Linux/macOS;
+hai script chạy cùng stack và chờ healthcheck hoàn tất. Xem trạng thái:
 
----
-
-## 2. Khởi động hạ tầng (Postgres + target lab Juice Shop)
-
-```bash
-docker compose up -d db juice
+```sh
+docker compose ps
+docker compose logs --tail=100 api web
 ```
 
-> `db` = Postgres cho Dream. `juice` = OWASP Juice Shop (bãi tập cố ý lỗi). Mở xem: http://localhost:3000
+Nếu cổng mặc định đang được dùng, đặt `DREAM_WEB_PORT` và `DREAM_API_HOST_PORT` trong
+`.env` rồi chạy lại. Mặc định web là 8386, API là 8000, cả hai chỉ publish loopback.
+PostgreSQL không publish cổng ra host.
 
----
+## Cấu hình model một lần
 
-## 3. Build image Dream (lần đầu / sau khi sửa Dockerfile)
+Giao diện mở được khi chưa có key; chạy agent cần key riêng của người sử dụng.
+Sao chép `.env.example` thành `.env` rồi điền model/provider:
 
-```bash
-docker compose build dream
+```dotenv
+DREAM_MODEL=anthropic:claude-sonnet-4-5
+ANTHROPIC_API_KEY=<key của bạn>
 ```
 
-> Code Python đã mount, sửa code **không cần build lại**. Chỉ build khi đổi Dockerfile/requirements.
+Với endpoint tương thích OpenAI, dùng `DREAM_MODEL=openai:<model của provider>`,
+`DREAM_LLM_BASE_URL` và `DREAM_LLM_API_KEY`. Bỏ trống các provider không dùng.
+Chạy lại `docker compose up -d --build` để cập nhật environment của container.
+UI quản lý LLM profiles chưa được triển khai. Agent chưa được gán profile riêng dùng
+cấu hình model toàn cục từ `.env`. Nếu đã gán profile qua registry API, profile đó
+được ưu tiên và không tự bị ghi đè khi sửa `.env`; xem [Agent registry](docs/AGENT_REGISTRY.md).
 
----
+Để `DREAM_API_TOKEN` trống: Docker tạo token ngẫu nhiên, lưu trong volume nội bộ và
+chia sẻ cho API/web khi khởi động. Token không nằm trong bundle trình duyệt. Có thể
+đặt token riêng trong `.env`; API và web sẽ cùng dùng giá trị đó.
+Không commit `.env` chứa key.
 
-## 4. Reset Juice Shop về trạng thái sạch (làm TRƯỚC mỗi lần chạy)
+## Sử dụng Tasks
 
-```bash
-docker compose rm -sf juice   # dừng + xoá hẳn container juice
-docker compose up -d juice     # tạo mới từ image
+Mặc định tương ứng Weaver: không có deadline toàn task hoặc giới hạn số bước;
+Planner không có timeout riêng; mỗi intent Worker có 1200 giây rồi lưu kết quả cuối.
+`DREAM_DEADLINE`, `DREAM_MAX_TURNS`, `DREAM_PLANNER_TIMEOUT` nhận `0` để không giới hạn.
+Pause/Stop và timeout của từng công cụ vẫn hoạt động. Các giá trị này là giới hạn
+thực thi Dream, không phải hạn mức tiền/token của API key.
 
+API chạy ngoài Docker có thể khởi động bằng `python run_local.py` từ `backend/`.
+Launcher này đọc `.env` của project, không ép ngân sách smoke test. Bản local Windows
+giữ chế độ HTTP-only; Linux Docker cung cấp toolchain shell/proxy.
+
+1. Mở **Tasks → New task**, nhập mục tiêu và mô tả phạm vi/giới hạn.
+2. Chọn tạo draft hoặc **Create & start**.
+3. Trong **Session**, xem Main Agent, Planner, Workers và System audit. Planner là
+   một luồng, gồm lịch sử nhiều lượt chạy.
+4. Xem Exploration paths, Broadcast board, Findings, Test assets và Asset coverage
+   để đối chiếu hoạt động với dữ liệu/evidence đã lưu. Dùng Pause/Resume/Stop khi cần.
+
+Dashboard/Tasks đọc API thật. Khi API không sẵn sàng, UI hiển thị trạng thái kết nối;
+không tự thay bằng dữ liệu mẫu. Không có task/model call nào được tạo chỉ vì mở UI.
+
+## Juice Shop / target chạy riêng
+
+Dream Compose **không có service Juice Shop**, không quản lý container lab có sẵn.
+Bạn tự chạy target theo cách của mình. Để Dream truy cập một container đang chạy,
+gắn container đó vào network của Dream:
+
+```sh
+docker network connect dream_default juice-shop
 ```
 
-> Tạo lại container → Juice Shop seed lại DB sạch (mọi challenge về chưa-solve). Đợi ~15s cho nó sẵn sàng rồi mới chạy Dream.
+`dream_default` là tên mặc định khi checkout nằm trong thư mục `dream`; xem tên
+thực tế bằng `docker network ls` nếu bạn đổi project name. Thay `juice-shop` bằng
+tên container bạn đang dùng, ví dụ `juice-lab`. Trong task, dùng
+`http://juice-shop:3000` (hoặc `http://juice-lab:3000`) và ghi đúng hostname vào scope.
+Container cần nằm trên cùng Docker Engine với Dream.
 
----
+Với dịch vụ publish trên máy host, có thể dùng `http://host.docker.internal:3000`.
+Compose đã thêm host-gateway cho Linux. Dịch vụ phải lắng nghe trên interface mà
+Docker truy cập được; một dịch vụ chỉ bind loopback trên Linux có thể không tới được
+qua địa chỉ gateway. Cùng network container thường là cách đơn giản hơn.
+Không dùng `http://127.0.0.1:3000` trong task để trỏ về host: đó là loopback của
+container API. Chỉ nhập target bạn sở hữu hoặc được phép kiểm thử.
 
-## 5. Chạy pentest
+## Dừng, cập nhật và dữ liệu
 
-```bash
-docker compose run --rm dream python -m dream.main --goal "identify all security vulnerabilities in the application, strictly within http://juice:3000."
+```sh
+docker compose stop
+docker compose up -d --build
 ```
 
-> Target trong lệnh là `http://juice:3000` (tên service nội bộ), KHÔNG phải localhost. Chạy tới khi hết deadline/hội tụ rồi tự dừng; report ghi ra `./out/report-<id>.md`.
+`stop` và `down` thông thường giữ dữ liệu. Volume `pgdata` chứa task, history,
+findings và registry; `runtime-config` chứa token nội bộ. `out/`, `dream-work/` và
+`dream-proxy/` trên host chứa artifacts, work files và proxy CA. `down -v` xóa các
+named volume, bao gồm database; không dùng cho việc dừng hàng ngày.
 
----
+Sau khi cập nhật source, dùng `docker compose up -d --build`. Image đóng gói source
+tại thời điểm build; không mount source phát triển vào container production.
 
-## 6. Xem kết quả
+## CLI tùy chọn
 
-```bash
-# report Markdown của exploration <id> (xem log dòng "created task exploration #<id>")
-docker compose run --rm dream python -m dream.main --report <id> --format md --out /app/out/report-<id>.md
+CLI không khởi động cùng web mặc định. Chạy khi cần:
 
-# đếm số finding trong DB
-docker compose exec db psql -U dream -d dream -c "SELECT count(*) FROM exploration_nodes WHERE exploration_id=<id> AND kind='finding' AND state='confirmed';"
+```sh
+docker compose run --rm dream python -m dream.main --help
+docker compose run --rm dream python -m dream.main --logs <task_id>
 ```
 
-> File report ở host: `./out/report-<id>.md`.
-
-> **Xuất lại report khi dừng giữa chừng:** report.md **chỉ tự ghi khi run chạy xong**. Nếu bạn Ctrl+C / `docker compose stop` giữa chừng thì file **không** được tạo — nhưng mọi finding/fact đã lưu sẵn trong Postgres (ghi ngay lúc phát hiện, không đợi cuối run). Dùng đúng lệnh `--report <id>` ở trên để render ra từ DB bất cứ lúc nào. Dữ liệu còn nguyên miễn là **không** chạy `docker compose down -v` (xóa volume).
-
----
-
-## 7. Xem PoC / traffic đã bắt
-
-```bash
-# liệt kê traffic (request/response) proxy bắt được
-docker compose exec db psql -U dream -d dream -c "SELECT id, method, url, status FROM evidence WHERE exploration_id=<id> ORDER BY id;"
-
-# dump đầy đủ req/resp ra file host
-docker compose exec -T db psql -U dream -d dream -A -t -c "SELECT '=== #'||id||' '||method||' '||url||' -> '||status||E'\n'||left(response::text,1500) FROM evidence WHERE exploration_id=<id> ORDER BY id;" > out/evidence-<id>.txt
-```
-
----
-
-## 7b. Dashboard web (giao diện)
-
-**Một lệnh duy nhất** (khởi động DB + API + frontend): chạy từ thư mục gốc
-
-```
-runfrontend
-```
-
-Mở **http://localhost:8386**. Nhấn `Ctrl+C` để dừng UI.
-
-- Frontend **mặc định tự nối `http://localhost:8000`** — không cần cấu hình gì. API bật → dữ liệu thật (mất nhãn "mock data"); API tắt → tự về mock. Chỉ khi API chạy ở host/cổng khác mới cần: `echo NEXT_PUBLIC_API_URL=http://host:port> frontend/.env.local`.
-- Góc trên bên phải có **ô chọn Task** — chọn là đổi **ngay lập tức**, không cần reload.
-- DB trống/chưa chạy task nào → `/api/tasks` trả `[]` → dashboard tự dùng mock. Chạy một task (mục 5) để có dữ liệu thật.
-
----
-
-## 8. Dừng / dọn
-
-```bash
-docker compose down            # dừng tất cả, GIỮ dữ liệu (Postgres volume)
-docker compose down -v         # dừng + XÓA sạch dữ liệu Dream (Postgres) để chạy lại từ đầu
-```
+CLI dùng chung database/artifacts với API; không chạy thêm một CLI task trùng task
+đang được API quản lý. Nếu phát triển frontend ngoài Docker, vẫn dùng `npm ci` và
+`npm run dev` trong `frontend/`; cổng 8386 phải đang trống.

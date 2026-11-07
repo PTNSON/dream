@@ -31,7 +31,8 @@ class WorkerGraphToolTests(unittest.IsolatedAsyncioTestCase):
                 with self.subTest(name=name, kwargs=kwargs):
                     result = await tool.ainvoke({**args, **kwargs})
                     self.assertIn("#4", result)
-                    getattr(store, name).assert_awaited_with(*defaults, asset_ids=kwargs.get("asset_ids"))
+                    refs = {'traffic_refs': None, 'trace_refs': None} if name == 'report_finding' else {}
+                    getattr(store, name).assert_awaited_with(*defaults, asset_ids=kwargs.get("asset_ids"), **refs)
         self.assertEqual(store.append_activity.await_count, 8)
         self.assertEqual(on_finding.call_count, 4)
 

@@ -35,6 +35,21 @@ class ContextChatModel(BaseChatModel):
 
 @unittest.skipUnless(os.environ.get("DREAM_TEST_PG_DSN"), "set a dedicated DREAM_TEST_PG_DSN")
 class GoalContextPostgresTests(unittest.IsolatedAsyncioTestCase):
+    async def test_overview_keeps_description_and_exact_scope_for_planner_and_worker(self):
+        description = 'Only HTTP testing against http://127.0.0.1:8890; use the published demo accounts.'
+        async with self.pool.acquire() as con:
+            await con.execute('UPDATE explorations SET description=$2 WHERE id=$1', self.store.exp_id, description)
+        await self.store.add_task_scope('url', 'http://127.0.0.1:8890/')
+        other = await Store.create_task(self.pool, 'unrelated task', 'Do not copy this background')
+        await other.add_task_scope('url', 'http://127.0.0.1:9999/')
+        local = await self.store.graph_overview()
+        context = await self.store.context_overview()
+        self.assertEqual(local['description'], description)
+        self.assertEqual(context['description'], description)
+        self.assertEqual(context['scope'], [{'kind':'url','value':'http://127.0.0.1:8890'}])
+        self.assertNotIn('9999', json.dumps(context['scope']))
+        self.assertEqual(context['coverage'], local['coverage'])
+
     async def asyncSetUp(self):
         self.schema = "dream_context_test_" + uuid.uuid4().hex
         self.admin = await asyncpg.connect(os.environ["DREAM_TEST_PG_DSN"])

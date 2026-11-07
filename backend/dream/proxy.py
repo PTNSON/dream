@@ -102,6 +102,21 @@ async def start_proxy(store, port: int, confdir: str, scope_policy: ScopePolicy 
     policy = scope_policy if scope_policy is not None else await store.scope_policy()
     _master.addons.add(_Recorder(store, policy))
     _task = asyncio.create_task(_master.run())
+    try:
+        async with asyncio.timeout(10):
+            while True:
+                if _task.done():
+                    await _task
+                    raise RuntimeError('recording proxy stopped during startup')
+                server = _master.addons.get('proxyserver')
+                addresses = [addr for instance in server.servers for addr in instance.listen_addrs]
+                if addresses:
+                    port = addresses[0][1]  # Port 0 requests an OS-assigned listener for managed tasks.
+                    break
+                await asyncio.sleep(0.02)
+    except BaseException:
+        await stop_proxy()
+        raise
     url = f"http://127.0.0.1:{port}"
     ca = os.path.join(os.path.abspath(confdir), "mitmproxy-ca-cert.pem")
     _ENV = {

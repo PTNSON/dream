@@ -8,6 +8,7 @@ from ..llm import get_model
 from ..storage import Store
 from ..tools.retest import make_retester_tools
 from ._shared import get_checkpointer, make_pre_model_hook
+from ..agent_runtime import configured_agent
 
 
 def build_retester_agent(store: Store, finding_id: int, domain_tools: list, workdir: str,
@@ -18,10 +19,7 @@ def build_retester_agent(store: Store, finding_id: int, domain_tools: list, work
         + tools.make_shell_tools(store, finding_id, workdir)
         + tools.make_web_tools(store, finding_id, workdir)
     )
-    return create_react_agent(
-        get_model(),
-        tools.harden(tool_set),
-        prompt=system,
-        checkpointer=get_checkpointer(),
+    return configured_agent(store, 'retester', system, tool_set, get_model,
+        checkpointer=get_checkpointer(store),
         pre_model_hook=make_pre_model_hook(),
     )

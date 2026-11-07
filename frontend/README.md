@@ -1,61 +1,78 @@
-# Dream — Frontend (Dashboard)
+# Dream frontend
 
-Next.js + Tailwind CSS + shadcn/ui. Dark-only dashboard showing a pentest task's
-findings, severity breakdown and scope coverage. ScopeWeaver-style, trimmed:
-**no activity feed, no theme toggle, no account UI.**
+Next.js + React + Tailwind. The current UI is a light operational Dashboard with a
+shared sidebar. Navigation icons use Phosphor; existing legacy components still
+retain their original icon dependency.
 
-## Run (dev)
+## Dashboard components
 
-```bash
-cd frontend
-npm install
-npm run dev
-# open http://localhost:8386
+Dropdowns and single-select filters use Radix primitives adapted from Tremor Raw.
+The stacked token chart uses Recharts with pointer/keyboard tooltips. CSS Modules
+keep the reviewed white theme and crisp selected states without migrating the
+project's Tailwind 3 setup. Only the controls needed on Dashboard are included.
+See [component sources and licenses](THIRD_PARTY_NOTICES.md).
+
+## Local preview
+
+```powershell
+npm ci
+npm run dev -- --turbopack
 ```
 
-By default it renders **mock data** (from a real run, report-8) so you see the UI
-immediately — no backend required yet.
+Open http://127.0.0.1:8386/ for Dashboard or `/sidebar-preview` to review the sidebar.
+Turbopack is used locally because the project path contains `#`, which caused the
+Webpack build to misinterpret dependency paths. Production build is not yet verified.
 
-## Wire the real backend (later)
+## Data connection
 
-The only seam is [`src/lib/api.ts`](src/lib/api.ts). Point it at the Python API:
+The browser calls the same-origin `/api/overview?days=7` or `days=30`. That Next.js
+route forwards a read to the Python backend and keeps the shared token on the server.
+Supported windows are 7, 30, 90, 180 and 365 days; the default is 30.
 
-```bash
-# frontend/.env.local
-NEXT_PUBLIC_API_URL=http://127.0.0.1:8000
+Server environment configuration:
+
+```dotenv
+DREAM_API_URL=http://127.0.0.1:8000
+DREAM_API_TOKEN=the-same-internal-token-as-the-backend
 ```
 
-Then the dashboard fetches `GET {NEXT_PUBLIC_API_URL}/api/dashboard?task=<id>` and
-expects the JSON shape in [`src/lib/types.ts`](src/lib/types.ts) (`Dashboard`).
-That shape mirrors what `dream`'s `Store.report_data()` already produces, so the
-Python endpoint is a thin adapter over the existing store.
+For local development the server can also read `DREAM_API_TOKEN` from the parent
+project's `.env`. Do not put the token in a `NEXT_PUBLIC_` variable. No login screen
+is required for the internal deployment.
 
-If the API is down or unset, the UI falls back to mock data (fail-soft).
+Dashboard follows the reviewed layout: five KPI cards, recorded LLM token usage,
+activity feed/findings, a task table with goal progress and in-flight intents, then
+asset distribution, HTTP status codes and system configuration. Text is dark; empty
+states have no decorative images or icons. The window/model controls filter token
+history; KPI counts stay all-time. Missing token metadata is explicit and never estimated.
+IDs remain strings. Goal progress and inventory are distinct from task coverage.
 
-## Structure
+The page refreshes every 30 seconds while visible, plus a manual refresh control.
+Loading, empty, offline and stale states are explicit. The product has no mock fallback.
+Dashboard and Tasks are available in the working shell; the other modules are not connected yet.
 
-```
-src/
-  app/
-    layout.tsx        # dark-only shell
-    page.tsx          # dashboard (server component, awaits getDashboard())
-    globals.css       # Tailwind + fixed dark theme tokens
-  components/
-    ui/               # shadcn primitives (card, badge, separator)
-    stat-cards.tsx    # top KPI row
-    findings-panel.tsx# findings list with severity pills
-    coverage-panel.tsx# coverage + severity distribution
-    severity-badge.tsx
-  lib/
-    api.ts            # the backend seam (mock <-> real API)
-    types.ts          # Dashboard contract
-    mock.ts           # sample data (report-8)
-    utils.ts          # cn()
+## Checks
+
+```powershell
+npx tsc --noEmit
 ```
 
-## Adding more shadcn components
+Backend contract and test details: [Dashboard UI](../docs/DASHBOARD_UI_2026-11-05.md).
 
-```bash
-npx shadcn@latest add table dialog tabs
+
+## Tasks
+
+Open `/tasks` to list/create tasks and `/tasks/<id>` to review a task. Creation is a draft by default; `Start after creating` is explicit. The detail view provides lifecycle controls, overview/goals, recorded model/tool activity, sessions, findings/evidence, task-bound MainAgent chat and reports.
+
+The same-origin `/api/tasks` bridge maps to the existing backend task-list/read/control/chat/report endpoints. It keeps the shared token server-side and preserves bigint IDs. List refresh is 10 seconds; task detail refresh is 5 seconds while visible. There is no mock fallback and no automatic execution when opening a page.
+
+Component choices and validation: [Tasks UI](../docs/TASKS_UI_2026-11-06.md).
+
+```powershell
+npx tsc --noEmit
+npx --yes --package tsx@4.23.15 tsx --test tests/task-proxy.test.ts tests/task-state.test.ts
 ```
-(Components land in `src/components/ui/` and are yours to edit — MIT, no AGPL.)
+
+Live local setup and verified real-agent run: [2026-11-06 smoke result](../docs/LOCAL_AGENT_SMOKE_2026-11-06.md).
+
+Tasks now defaults to the grouped agent Session workspace and includes Exploration paths, Broadcast board, Test assets, Asset coverage and Retests. See [Tasks workspace revision](../docs/TASKS_WORKSPACE_2026-11-06.md) for the component choices, real API contracts and verification. Graph code is loaded on demand; graph snapshots refresh every 15 seconds and the selected transcript tails recorded events every 3 seconds.

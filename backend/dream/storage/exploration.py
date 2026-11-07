@@ -33,23 +33,28 @@ class ExplorationMixin:
                 # Stable lock order serializes competing proofs and protects the evidence
                 # state through commit (e.g. a concurrent retest dismissing a finding).
                 rows = await con.fetch(
-                    "SELECT id, kind, state FROM exploration_nodes "
-                    "WHERE exploration_id=$1 AND id=ANY($2::bigint[]) ORDER BY id FOR UPDATE",
+                    "SELECT id, kind, state, exploration_id FROM exploration_nodes "
+                    "WHERE (exploration_id=$1 OR (kind IN ('fact','finding') AND exploration_id IN "
+                    "(SELECT source_task_id FROM task_sources WHERE exploration_id=$1))) "
+                    "AND id=ANY($2::bigint[]) ORDER BY id FOR UPDATE",
                     self.exp_id, [goal_id, evidence_id])
                 nodes = {r["id"]: r for r in rows}
                 goal, evidence = nodes.get(goal_id), nodes.get(evidence_id)
-                if not goal or goal["kind"] != "goal":
+                if not goal or goal["kind"] != "goal" or goal['exploration_id'] != self.exp_id:
                     raise ValueError("goal_id must be a goal in this task")
                 if (not evidence or evidence["kind"] not in ("fact", "finding")
                         or evidence["state"] != "confirmed"):
-                    raise ValueError("evidence_id must be a confirmed fact/finding in this task")
+                    raise ValueError("evidence_id must be a confirmed fact/finding in this task or a direct source")
                 if goal["state"] != "open":
                     return False  # Never overwrite the winning proof or revive an abandoned goal.
                 await con.execute(
                     "UPDATE exploration_nodes SET state='met', completed_at=now(), updated_at=now(), "
                     "payload=payload || $3::jsonb WHERE id=$1 AND exploration_id=$2",
                     goal_id, self.exp_id, {"proof": {"evidence_id": evidence_id, "reason": reason}})
-                await self._add_edge(con, evidence_id, goal_id, "proves")
+                if evidence['exploration_id'] == self.exp_id:
+                    await self._add_edge(con, evidence_id, goal_id, "proves")
+                else:
+                    await con.execute("UPDATE exploration_nodes SET payload=jsonb_set(payload,'{proof,source_task_id}',to_jsonb($2::bigint)) WHERE id=$1", goal_id, evidence['exploration_id'])
         return True
 
     async def has_open_goal(self) -> bool:
@@ -59,6 +64,26 @@ class ExplorationMixin:
                 "WHERE exploration_id=$1 AND kind='goal' AND state='open')",
                 self.exp_id,
             )
+
+    async def complete_if_goals_met(self) -> bool:
+        """Complete an open task only when it has goals and every goal is met.
+
+        Queued/running intents do not delay success. A terminal task is never revived.
+        """
+        async with self.pool.acquire() as con:
+            async with con.transaction():
+                # Read the control barrier in a fresh statement after acquiring
+                # the task lock, including a Pause that committed while waiting.
+                await con.fetchval('SELECT id FROM explorations WHERE id=$1 FOR UPDATE', self.exp_id)
+                return await con.fetchval(
+                    "UPDATE explorations SET status='achieved' WHERE id=$1 AND status='open' "
+                    "AND NOT EXISTS(SELECT 1 FROM task_executions q WHERE q.exploration_id=$1 "
+                    "AND (q.state='paused' OR q.control_action='pause')) "
+                    "AND EXISTS(SELECT 1 FROM exploration_nodes WHERE exploration_id=$1 AND kind='goal') "
+                    "AND NOT EXISTS(SELECT 1 FROM exploration_nodes WHERE exploration_id=$1 "
+                    "AND kind='goal' AND state<>'met') "
+                    "AND NOT EXISTS(SELECT 1 FROM exploration_nodes WHERE exploration_id=$1 AND kind='intent' "
+                    "AND state IN ('open','running') AND payload->>'operator_one_off'='true') RETURNING id", self.exp_id) is not None
 
     # ---- intents (frontier) ----------------------------------------------
 
@@ -71,19 +96,27 @@ class ExplorationMixin:
         async with self.pool.acquire() as con:
             async with con.transaction():
                 parent_rows = await con.fetch(
-                    "SELECT id, kind FROM exploration_nodes WHERE exploration_id=$1 "
+                    "SELECT id, kind, exploration_id FROM exploration_nodes WHERE (exploration_id=$1 OR "
+                    "(kind IN ('fact','finding') AND state='confirmed' AND exploration_id IN "
+                    "(SELECT source_task_id FROM task_sources WHERE exploration_id=$1))) "
                     "AND id=ANY($2::bigint[]) ORDER BY id FOR SHARE", self.exp_id, parents)
                 kinds = {r["id"]: r["kind"] for r in parent_rows}
                 for pid in parents:
                     if kinds.get(pid) not in ("fact", "finding", "goal", "intent", "begin"):
                         raise ValueError(f"parent_id {pid} must be a fact/finding/goal/intent/begin in this task")
                 require_actions()  # Budget can expire while waiting for the connection/locks.
+                source_parents = [{'node_id': r['id'], 'source_task_id': r['exploration_id']} for r in parent_rows if r['exploration_id'] != self.exp_id]
+                payload = {"summary": summary, "asset_ids": asset_ids or []}
+                if source_parents:
+                    payload['source_parents'] = source_parents
                 nid = await con.fetchval(
                     "INSERT INTO exploration_nodes(exploration_id, kind, payload, state, priority) "
                     "VALUES($1,'intent',$2,'open',$3) RETURNING id",
-                    self.exp_id, {"summary": summary, "asset_ids": asset_ids or []}, priority,
+                    self.exp_id, payload, priority,
                 )
                 for pid in parents:
+                    if any(r['node_id'] == pid for r in source_parents):
+                        continue
                     kind = kinds[pid]
                     if kind in ("fact", "finding"):
                         await self._add_edge(con, pid, nid, "derived_from")
@@ -109,30 +142,46 @@ class ExplorationMixin:
         if not actions_allowed():
             return None
         async with self.pool.acquire() as con:
+            from ..config import CONFIG
             if not actions_allowed():
                 return None
-            row = await con.fetchrow(
-                """UPDATE exploration_nodes SET state='running', owner=$2
+            async with con.transaction():
+                # Serialize admission with a terminal status update. Do not leave a
+                # newly claimed intent running after completion won the race.
+                status = await con.fetchval(
+                    "SELECT status FROM explorations WHERE id=$1 FOR SHARE", self.exp_id)
+                if status != 'open' or not actions_allowed():
+                    return None
+                if await con.fetchval("SELECT EXISTS(SELECT 1 FROM task_executions WHERE exploration_id=$1 "
+                                      "AND (state='paused' OR (state='running' AND control_action IS NOT NULL)))", self.exp_id):
+                    return None
+                row = await con.fetchrow(
+                    """UPDATE exploration_nodes SET state='running', owner=$2,
+                   run_deadline_at=CASE WHEN run_started_at IS NULL AND $3::double precision>0
+                     THEN clock_timestamp()+$3::double precision*interval '1 second' ELSE run_deadline_at END,
+                   run_started_at=COALESCE(run_started_at,clock_timestamp())
                    WHERE id = (
                      SELECT id FROM exploration_nodes
                      WHERE exploration_id=$1 AND kind='intent' AND state='open'
                      ORDER BY priority DESC, id ASC
                      FOR UPDATE SKIP LOCKED LIMIT 1
                    )
-                   RETURNING id, payload""",
-                self.exp_id, owner,
-            )
+                   RETURNING id, payload, extract(epoch FROM run_deadline_at-clock_timestamp())::double precision AS run_remaining_seconds""",
+                    self.exp_id, owner, float(CONFIG.run_timeout_seconds),
+                )
         return dict(row) if row else None
 
     async def cas_intent_state(self, intent_id: int, expected: str, new: str,
-                               blocked_reason: str = "") -> bool:
+                               blocked_reason: str = "", recoverable: bool = False) -> bool:
         terminal = new in ("done", "blocked", "exhausted", "stopped")
         async with self.pool.acquire() as con:
             res = await con.execute(
                 "UPDATE exploration_nodes SET state=$1, blocked_reason=$5, "
                 "completed_at = CASE WHEN $6 THEN now() ELSE NULL END "
+                ", payload=CASE WHEN $7 AND EXISTS(SELECT 1 FROM explorations WHERE id=$3 AND status='open') "
+                "THEN payload || '{\"_resume_pending\":true}'::jsonb ELSE payload-'_resume_pending' END "
                 "WHERE id=$2 AND exploration_id=$3 AND kind='intent' AND state=$4",
-                new, intent_id, self.exp_id, expected, (blocked_reason or None), terminal,
+                new, intent_id, self.exp_id, expected, (blocked_reason or None), terminal, recoverable,
             )
         return res.endswith("1")
 
@@ -200,7 +249,9 @@ class ExplorationMixin:
 
     async def report_finding(self, intent_id: int, title: str, detail: str = "",
                             severity: str = "", poc: str = "",
-                            asset_ids: Optional[list[int]] = None) -> int:
+                            asset_ids: Optional[list[int]] = None,
+                            traffic_refs: Optional[list[dict]] = None,
+                            trace_refs: Optional[list[dict]] = None) -> int:
         async with self.pool.acquire() as con:
             async with con.transaction():
                 assets = await self._result_assets(con, intent_id, asset_ids)
@@ -214,6 +265,8 @@ class ExplorationMixin:
                     await self._add_edge(con, intent_id, nid, "yields")
                 for aid in assets:
                     await self._anchor(con, nid, aid)
+                if traffic_refs is not None or trace_refs is not None:
+                    await self._bind_finding_evidence(con, nid, traffic_refs, trace_refs)
         return nid
 
     async def facts_yielded(self, intent_id: int) -> list[int]:
@@ -340,7 +393,10 @@ class ExplorationMixin:
 
     async def graph_overview(self) -> dict:
         async with self.pool.acquire() as con:
-            goal = await con.fetchval("SELECT goal FROM explorations WHERE id=$1", self.exp_id)
+            task = await con.fetchrow("SELECT goal,description FROM explorations WHERE id=$1", self.exp_id)
+            goal = task['goal'] if task else ''
+            description = task['description'] or '' if task else ''
+            scope_policy = await self._scope_policy(con)
             counts: dict = {}
             for r in await con.fetch(
                 "SELECT kind, state, count(*) AS c FROM exploration_nodes "
@@ -349,6 +405,9 @@ class ExplorationMixin:
             goals = [dict(r) for r in await con.fetch(
                 "SELECT id, state, payload FROM exploration_nodes "
                 "WHERE exploration_id=$1 AND kind='goal' ORDER BY id", self.exp_id)]
+            operator_hints = [dict(r) for r in await con.fetch(
+                "SELECT id,payload FROM exploration_nodes WHERE exploration_id=$1 "
+                "AND kind='hint' AND state='active' AND payload->>'type'='operator' ORDER BY id", self.exp_id)]
             open_intents = [dict(r) for r in await con.fetch(
                 "SELECT id, state, payload FROM exploration_nodes "
                 "WHERE exploration_id=$1 AND kind='intent' AND state='open' ORDER BY priority DESC,id ASC LIMIT 20",
@@ -394,7 +453,9 @@ class ExplorationMixin:
                 self.exp_id)
             cov = await self._coverage(con)
         return {
-            "goal": goal, "counts": counts, "goals": goals,
+            "goal": goal, "description": description,
+            "scope": [{'kind': rule.kind, 'value': rule.value} for rule in scope_policy.rules],
+            "counts": counts, "goals": goals, "operator_hints": operator_hints,
             "open_intents": open_intents, "running_intents": running,
             "recent_done": recent_done, "recent_facts": recent_facts,
             "digests": digests,  # compressed cold-node summaries; expand_digest for detail

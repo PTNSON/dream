@@ -1,0 +1,168 @@
+"""Resolve registry snapshots into real LangGraph agents and bounded MCP sessions."""
+from __future__ import annotations
+
+import asyncio
+import os
+from contextlib import AsyncExitStack
+
+from langgraph.prebuilt import create_react_agent
+from langchain_core.language_models.chat_models import BaseChatModel
+
+from .registry import BUILTINS, Registry
+from .storage import Store
+from . import tools
+from .config import CONFIG
+from .budgets import recursion_limit
+from . import skillkit
+from .llm import get_profile_model
+
+
+def candidate_tools(store, role, workdir, finding_id=None):
+    if role == 'mainagent':
+        from .tools.mainagent import make_mainagent_tools
+        return make_mainagent_tools(store)
+    if role == 'goals':
+        return tools.make_goals_tools(store)
+    if role == 'reporter':
+        return tools.make_reporter_tools(store, finding_id)
+    common = (tools.make_fs_tools(workdir, full=role in ('planner','custom'))
+              + tools.make_shell_tools(store, None, workdir) + tools.make_web_tools(store, None, workdir))
+    if role == 'worker':
+        return common + tools.make_worker_graph_tools(store, 0, 'catalogue')
+    if role == 'retester':
+        from .tools.retest import make_retester_tools
+        return common + make_retester_tools(store, finding_id or 0, [])
+    graph = tools.make_planner_tools(store, kill_work=lambda *_: '', steer_work=lambda *_: '')
+    if role == 'custom':
+        graph = [t for t in graph if t.name not in ('add_intent','prove_goal','todo_write','kill_work','steer_work')]
+        graph += tools.make_reporter_tools(store, finding_id)
+    return list({t.name: t for t in common + graph}.values())
+
+
+async def register_tools(pool, role, candidates, *, refresh=False):
+    async with pool.acquire() as con:
+        async with con.transaction():
+            existing = {r['name']: r['roles'] for r in await con.fetch(
+                'SELECT name,roles FROM registry_tools WHERE name=ANY($1::text[])', [t.name for t in candidates])}
+            for tool in sorted(candidates, key=lambda t: t.name):
+                if not refresh and role in existing.get(tool.name, []):
+                    continue
+                inserted = await con.fetchval(
+                    'INSERT INTO registry_tools(name,description,input_schema,roles) VALUES($1,$2,$3,$4) '
+                    'ON CONFLICT(name) DO UPDATE SET description=$2,input_schema=$3, '
+                    'roles=ARRAY(SELECT DISTINCT unnest(registry_tools.roles || $4::text[])) RETURNING (xmax=0)',
+                    tool.name, tool.description, tool.get_input_schema().model_json_schema()
+                    if not isinstance(tool.args_schema,dict) else tool.args_schema, [role])
+                if role in BUILTINS and (inserted or role not in existing.get(tool.name, [])):
+                    # New code-supplied/domain tools keep their historical default
+                    # role on first registration. Later UI removals are never reset.
+                    await con.execute('INSERT INTO registry_agent_tools VALUES($1,$2) ON CONFLICT DO NOTHING',role,tool.name)
+            if role in BUILTINS:
+                new = await con.fetchval('INSERT INTO registry_tool_defaults VALUES($1) ON CONFLICT DO NOTHING RETURNING agent_key', role)
+                if new:
+                    for tool in candidates:
+                        await con.execute('INSERT INTO registry_agent_tools VALUES($1,$2) ON CONFLICT DO NOTHING', role, tool.name)
+
+
+async def seed_catalog(pool):
+    store = Store(pool, 0)
+    directory = os.path.join(CONFIG.command_workdir, 'registry-catalogue')
+    for role in (*BUILTINS, 'custom'):
+        await register_tools(pool, role, candidate_tools(store, role, directory, 0)
+                             + (tools.make_skill_tools(store, role, skillkit.visible_for(role)) if role != 'mainagent' else []), refresh=True)
+    # The skill meta-tool can be assigned to probe-capable roles independently of
+    # whether a particular installation currently contains api-recon.
+    from langchain_core.tools import StructuredTool
+    async def skill(name: str = ''):
+        """List or load assigned on-disk skills."""
+        return {}
+    for role in ('planner','worker','retester','custom'):
+        await register_tools(pool, role, [StructuredTool.from_function(coroutine=skill, name='skill')])
+
+
+class _CheckpointModel(BaseChatModel):
+    @property
+    def _llm_type(self):
+        return 'checkpoint-state-only'
+
+    def bind_tools(self, *args, **kwargs):
+        return self
+
+    def _generate(self, *args, **kwargs):
+        raise RuntimeError('checkpoint model cannot execute')
+
+
+class RuntimeAgent:
+    def __init__(self, store, key, system, candidates, model_factory, options, profile_override=None):
+        self.store, self.key, self.system = store, key, system
+        self.candidates, self.options, self.profile_override = candidates, options, profile_override
+        self.model, self.model_error = None, None
+        try:
+            self.model = model_factory()
+        except Exception as error:
+            self.model_error = error  # a selected registry profile can replace an unset global model
+        self.base = create_react_agent(_CheckpointModel(), candidates, prompt=system, **options)
+        self._registered = False
+
+    async def settings(self):
+        registry = Registry(self.store.pool)
+        if not self._registered:
+            await registry.seed()
+            role = self.key if self.key in BUILTINS else 'custom'
+            await register_tools(self.store.pool, role, self.candidates)
+            self._registered = True
+        cfg = await registry.get(self.key)
+        if not cfg['enabled']:
+            raise ValueError('agent is disabled')
+        return cfg
+
+    async def _graph(self, cfg, stack):
+        profile = cfg['profile'] or self.profile_override
+        model = get_profile_model(profile) if profile else self.model
+        if model is None:
+            raise self.model_error or ValueError('no model configured')
+        selected = [t for t in self.candidates if t.name in cfg['tools'] and t.name != 'skill']
+        if cfg['role'] not in ('reporter','goals','mainagent'):
+            if 'skill' in cfg['tools']:
+                selected += tools.make_skill_tools(self.store, self.key, cfg['skills'])
+            from .mcp_runtime import attach
+            from .execution import actions_allowed
+            if actions_allowed():
+                selected += await attach(stack, cfg['mcp'])
+        if len({t.name for t in selected}) != len(selected):
+            raise ValueError('duplicate tool names after runtime assembly')
+        body = cfg['prompt']
+        default = BUILTINS.get(self.key)
+        system = self.system
+        if body != default:
+            if default and system.startswith(default):
+                system = body + system[len(default):]  # preserve Worker mandate and constraints
+            elif self.key == 'planner':
+                async with self.store.pool.acquire() as con:
+                    goal = await con.fetchval('SELECT goal FROM explorations WHERE id=$1', self.store.exp_id)
+                try:
+                    system = body.format(goal=goal or '')
+                except (KeyError, IndexError, ValueError):
+                    system = body.replace('{goal}', goal or '')
+            else:
+                system = body + ('\n' + system if cfg['role'] == 'custom' else '')
+        return create_react_agent(model, tools.harden(selected), prompt=system, **self.options)
+
+    async def ainvoke(self, inputs, config=None, **kwargs):
+        cfg = await self.settings()
+        async with AsyncExitStack() as stack:
+            async with asyncio.timeout(cfg['run_seconds'] or None):
+                graph = await self._graph(cfg, stack)
+                config = dict(config or {})
+                config['recursion_limit'] = recursion_limit(config.get('recursion_limit', 0), cfg['max_turns'])
+                return await graph.ainvoke(inputs, config=config, **kwargs)
+
+    async def aget_state(self, config, **kwargs):
+        # Checkpoints do not depend on MCP connectivity or a model being online.
+        return await self.base.aget_state(config, **kwargs)
+
+
+def configured_agent(store, key, system, candidates, model_factory, **options):
+    if not isinstance(store, Store) or getattr(store, 'pool', None) is None:  # standalone builders/fakes keep their previous contract
+        return create_react_agent(model_factory(), tools.harden(candidates), prompt=system, **options)
+    return RuntimeAgent(store, key, system, candidates, model_factory, options)

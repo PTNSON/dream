@@ -12,8 +12,15 @@ from ..execution import tool_block_reason
 
 
 def _wrap(coro, name: str):
+    from ..recovery import current_owner
+    owner = current_owner()
     @functools.wraps(coro)
     async def wrapped(*args, **kwargs):
+        from ..recovery import verify_owner
+        if owner is not None:
+            await owner.verify()
+        else:
+            await verify_owner()
         blocked = tool_block_reason(name)
         if blocked:
             return f"[blocked] {blocked}"
@@ -36,8 +43,12 @@ def harden(tools: list) -> list:
                 pass
         func = getattr(t, "func", None)
         if func is not None:
+            from ..recovery import current_owner, OwnershipLost
+            owner = current_owner()
             @functools.wraps(func)
-            def guarded(*args, _func=func, _name=getattr(t, "name", "tool"), **kwargs):
+            def guarded(*args, _func=func, _name=getattr(t, "name", "tool"), _owner=owner, **kwargs):
+                if _owner is not None and not _owner.live():
+                    raise OwnershipLost('tool belongs to an expired task owner')
                 blocked = tool_block_reason(_name)
                 if blocked:
                     return f"[blocked] {blocked}"

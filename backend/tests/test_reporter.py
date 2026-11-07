@@ -87,7 +87,11 @@ class ReporterEngineTests(unittest.IsolatedAsyncioTestCase):
     def engine(self):
         store = Mock(spec=Store)
         store.exp_id = 7
+        store.start_agent_session = AsyncMock(return_value=1)
+        store.append_agent_event = AsyncMock(return_value=1)
+        store.finish_agent_session = AsyncMock()
         store.constraint_block = AsyncMock(return_value="")
+        store.complete_if_goals_met = AsyncMock(return_value=False)
         return engine_module.Engine(store, "objective", lambda *_: [], workers=1)
 
     async def test_opt_in_exact_ids_and_duplicate_titles(self):
@@ -227,6 +231,12 @@ class ReporterPostgresTests(unittest.IsolatedAsyncioTestCase):
             os.environ["DREAM_TEST_PG_DSN"], init=_init_connection, min_size=1, max_size=2,
             server_settings={"search_path": f'"{self.schema}", pg_catalog'})
 
+    async def dismiss_fixture(self, finding_id):
+        # These tests exercise reporting of an already dismissed finding, not retesting.
+        async with self.pool.acquire() as con:
+            await con.execute("UPDATE exploration_nodes SET state='dismissed' WHERE id=$1 AND exploration_id=$2",
+                              finding_id, self.store.exp_id)
+
     async def invoke_cli(self, *args):
         output = io.StringIO()
         with patch.object(cli, "create_pool", side_effect=self.new_pool), \
@@ -273,7 +283,7 @@ class ReporterPostgresTests(unittest.IsolatedAsyncioTestCase):
         for empty in ("", " \n", "\x00"):
             self.assertIn("blank", await self.tools["update_finding_report"].ainvoke({
                 "finding_id": self.finding, "report_markdown": empty}))
-        await self.store.add_retest(other_finding, "fixed", "fixture")
+        await self.dismiss_fixture(other_finding)
         self.assertFalse(await self.store.update_finding_report(other_finding, MARKDOWN))
 
     async def test_task_wide_proxy_traffic_is_readable_but_other_tasks_are_excluded(self):
@@ -298,13 +308,13 @@ class ReporterPostgresTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(context["source_intent"])
         self.assertEqual(context["intent_evidence"], [])
 
-    async def test_real_langgraph_saves_report_with_only_the_five_reporter_tools(self):
+    async def test_real_langgraph_saves_report_with_only_the_reporter_tools(self):
         model = script(self.finding, self.evidence)
         with patch("dream.agents.reporter.get_model", return_value=model):
             markdown = await runner.synthesize_finding_report(self.store, self.finding)
         self.assertEqual(markdown, MARKDOWN.strip())
         self.assertEqual(set(model.bound_tools), {
-            "get_finding_detail", "update_finding_report", "search_worker_traces", "traffic_search", "traffic_get"})
+            "get_finding_detail", "update_finding_report", "search_worker_traces", "traffic_search", "traffic_get", "get_finding_evidence"})
         tool_messages = [m for m in model.seen_messages if isinstance(m, ToolMessage)]
         self.assertEqual(len(tool_messages), 5)
         self.assertIn("full recorded ownership validation output", str(tool_messages))
@@ -326,7 +336,7 @@ class ReporterPostgresTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(asyncio.TimeoutError):
                 await runner.synthesize_finding_report(self.store, self.finding)
         self.assertEqual((await self.store.get_finding(self.finding))["payload"]["report"], "previous report")
-        await self.store.add_retest(self.finding, "fixed", "fixture")
+        await self.dismiss_fixture(self.finding)
         with self.assertRaisesRegex(ValueError, "confirmed finding"):
             await runner.synthesize_finding_report(self.store, self.finding)
 
@@ -364,7 +374,7 @@ class ReporterPostgresTests(unittest.IsolatedAsyncioTestCase):
         for i in range(22):
             ids.append(await self.store.report_finding(self.intent, f"confirmed {i}"))
         dismissed = await self.store.report_finding(self.intent, "dismissed")
-        await self.store.add_retest(dismissed, "fixed", "fixture")
+        await self.dismiss_fixture(dismissed)
         self.assertEqual(await self.store.confirmed_finding_ids(), ids)
 
     async def test_cli_continues_after_failure_and_returns_nonzero(self):

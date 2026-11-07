@@ -31,6 +31,10 @@ async def create_pool(dsn: str) -> asyncpg.Pool:
         async with pool.acquire() as con:
             await con.execute(_SCHEMA)  # idempotent
             await migrate_asset_keys(con)
+        from ..registry import Registry
+        from ..agent_runtime import seed_catalog
+        await Registry(pool).seed()
+        await seed_catalog(pool)
     except BaseException:
         await pool.close()
         raise

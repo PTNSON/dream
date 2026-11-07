@@ -12,21 +12,22 @@ CREATE TABLE IF NOT EXISTS explorations (
     status      TEXT NOT NULL DEFAULT 'open'
                   -- achieved=all goals met; failed=error/abandoned; timeout=wall-clock
                   -- deadline hit with goals unmet; stalled=stagnation guard (no new
-                  -- findings/facts for N rounds while idle) with goals unmet.
-                  CHECK (status IN ('open','achieved','failed','timeout','stalled')),
+                  -- findings/facts for N rounds while idle) with goals unmet;
+                  -- stopped=explicit operator Stop, not goal completion.
+                  CHECK (status IN ('open','achieved','failed','timeout','stalled','stopped')),
     round_no    BIGINT NOT NULL DEFAULT 0,          -- planner round counter
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
--- existing installs: widen the status check to allow timeout/stalled.
+-- Existing installs: widen the status check, including explicit operator Stop.
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_constraint
                WHERE conrelid='explorations'::regclass AND conname='explorations_status_check'
-                 AND pg_get_constraintdef(oid) NOT LIKE '%timeout%') THEN
+                 AND pg_get_constraintdef(oid) NOT LIKE '%stopped%') THEN
         ALTER TABLE explorations DROP CONSTRAINT explorations_status_check;
         ALTER TABLE explorations ADD CONSTRAINT explorations_status_check
-            CHECK (status IN ('open','achieved','failed','timeout','stalled'));
+            CHECK (status IN ('open','achieved','failed','timeout','stalled','stopped'));
     END IF;
 END $$;
 
@@ -85,6 +86,79 @@ CREATE INDEX IF NOT EXISTS idx_expnodes_part ON exploration_nodes(exploration_id
 -- frontier index: the hot path the worker pool claims from.
 CREATE INDEX IF NOT EXISTS idx_expnodes_frontier ON exploration_nodes(exploration_id, priority DESC)
     WHERE kind='intent' AND state='open';
+ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS run_started_at TIMESTAMPTZ;
+ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS run_deadline_at TIMESTAMPTZ;
+
+-- One durable CLI/Engine owner; advisory connection lock prevents concurrent owners.
+CREATE TABLE IF NOT EXISTS task_runtime (
+    exploration_id BIGINT PRIMARY KEY REFERENCES explorations(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL DEFAULT 1,
+    owner_token UUID,
+    heartbeat_at TIMESTAMPTZ,
+    phase TEXT NOT NULL DEFAULT 'initializing',
+    run_state TEXT NOT NULL DEFAULT 'idle',
+    started_at TIMESTAMPTZ,
+    deadline_at TIMESTAMPTZ,
+    settle_deadline_at TIMESTAMPTZ,
+    review_ids BIGINT[] NOT NULL DEFAULT '{}'
+);
+ALTER TABLE task_runtime ADD COLUMN IF NOT EXISTS workdir TEXT NOT NULL DEFAULT '';
+ALTER TABLE task_runtime ADD COLUMN IF NOT EXISTS stop_reason TEXT;
+
+-- Persistent task admission. Execution status is separate from exploration outcome.
+CREATE TABLE IF NOT EXISTS task_executions (
+    exploration_id BIGINT PRIMARY KEY REFERENCES explorations(id) ON DELETE CASCADE,
+    ticket BIGSERIAL NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('draft','queued','running','completed','failed','interrupted','cancelled','paused','stopped')),
+    mode TEXT NOT NULL CHECK (mode IN ('bootstrap','resume')),
+    workers INTEGER NOT NULL CHECK (workers BETWEEN 1 AND 32),
+    token UUID,
+    queued_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    started_at TIMESTAMPTZ,
+    ended_at TIMESTAMPTZ,
+    error TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_task_execution_queue ON task_executions(ticket) WHERE state='queued';
+ALTER TABLE task_executions ADD COLUMN IF NOT EXISTS control_action TEXT CHECK (control_action IN ('pause','stop'));
+ALTER TABLE task_executions ADD COLUMN IF NOT EXISTS control_reason TEXT;
+ALTER TABLE task_executions ADD COLUMN IF NOT EXISTS control_requested_at TIMESTAMPTZ;
+ALTER TABLE task_executions ADD COLUMN IF NOT EXISTS control_ack_at TIMESTAMPTZ;
+DO $$ BEGIN
+    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='task_executions'::regclass
+               AND conname='task_executions_state_check' AND pg_get_constraintdef(oid) NOT LIKE '%paused%') THEN
+        ALTER TABLE task_executions DROP CONSTRAINT task_executions_state_check;
+        ALTER TABLE task_executions ADD CONSTRAINT task_executions_state_check
+            CHECK (state IN ('draft','queued','running','completed','failed','interrupted','cancelled','paused','stopped'));
+    END IF;
+END $$;
+
+-- Full LangGraph snapshots and pending writes; task-scoped, async-only saver.
+CREATE TABLE IF NOT EXISTS agent_checkpoints (
+    exploration_id BIGINT NOT NULL REFERENCES explorations(id) ON DELETE CASCADE,
+    thread_id TEXT NOT NULL,
+    namespace TEXT NOT NULL,
+    checkpoint_id TEXT NOT NULL,
+    parent_id TEXT,
+    library_version TEXT NOT NULL,
+    checkpoint_type TEXT NOT NULL,
+    checkpoint BYTEA NOT NULL,
+    metadata_type TEXT NOT NULL,
+    metadata BYTEA NOT NULL,
+    PRIMARY KEY(exploration_id,thread_id,namespace,checkpoint_id)
+);
+CREATE TABLE IF NOT EXISTS agent_checkpoint_writes (
+    exploration_id BIGINT NOT NULL REFERENCES explorations(id) ON DELETE CASCADE,
+    thread_id TEXT NOT NULL,
+    namespace TEXT NOT NULL,
+    checkpoint_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    write_index INTEGER NOT NULL,
+    task_path TEXT NOT NULL DEFAULT '',
+    channel TEXT NOT NULL,
+    value_type TEXT NOT NULL,
+    value BYTEA NOT NULL,
+    PRIMARY KEY(exploration_id,thread_id,namespace,checkpoint_id,task_id,write_index)
+);
 
 CREATE TABLE IF NOT EXISTS exploration_edges (
     exploration_id BIGINT NOT NULL REFERENCES explorations(id) ON DELETE CASCADE,
@@ -145,6 +219,36 @@ CREATE TABLE IF NOT EXISTS activity (
 );
 CREATE INDEX IF NOT EXISTS idx_activity_node ON activity(exploration_id, node_id);
 
+-- Operator-facing agent history, separate from cross-agent activity/trace tools.
+CREATE TABLE IF NOT EXISTS agent_sessions (
+    id BIGSERIAL PRIMARY KEY,
+    exploration_id BIGINT NOT NULL REFERENCES explorations(id) ON DELETE CASCADE,
+    agent TEXT NOT NULL CHECK (agent IN ('goals','planner','worker','reporter','retester')),
+    node_id BIGINT REFERENCES exploration_nodes(id) ON DELETE SET NULL,
+    phase TEXT NOT NULL DEFAULT 'run',
+    state TEXT NOT NULL DEFAULT 'running' CHECK (state IN ('running','completed','interrupted','error')),
+    log_complete BOOLEAN NOT NULL DEFAULT true,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    ended_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_agent_sessions_task ON agent_sessions(exploration_id,node_id,id);
+ALTER TABLE agent_sessions DROP CONSTRAINT IF EXISTS agent_sessions_agent_check;
+ALTER TABLE agent_sessions ADD CONSTRAINT agent_sessions_agent_check
+    CHECK (agent IN ('goals','planner','worker','reporter','retester','custom','mainagent'));
+CREATE TABLE IF NOT EXISTS agent_events (
+    id BIGSERIAL PRIMARY KEY,
+    session_id BIGINT NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('session_start','session_end','model_request','model_response',
+                                     'model_error','tool_start','tool_end','tool_error')),
+    run_id TEXT NOT NULL,
+    parent_run_id TEXT,
+    name TEXT,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(session_id,kind,run_id)
+);
+CREATE INDEX IF NOT EXISTS idx_agent_events_session ON agent_events(session_id,id);
+
 -- =====================================================================
 -- ASSET GRAPH (global, shared) — "what the target is"
 -- Dedup keys are computed by code (unique indexes), not by the LLM.
@@ -176,6 +280,7 @@ CREATE TABLE IF NOT EXISTS exploration_anchors (
     asset_id BIGINT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
     PRIMARY KEY (node_id, asset_id)
 );
+CREATE INDEX IF NOT EXISTS idx_anchors_asset ON exploration_anchors(asset_id,node_id);
 
 -- Per-task authorized scope membership filters the task's targeted assets for coverage.
 CREATE TABLE IF NOT EXISTS task_scope (
@@ -186,6 +291,36 @@ CREATE TABLE IF NOT EXISTS task_scope (
 -- Per-task typed authorization; NULL retains legacy scope interpretation.
 -- Keep this outside the global mutable asset payload so tasks cannot change each other's rules.
 ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS scope_rules JSONB;
+CREATE INDEX IF NOT EXISTS idx_task_scope_asset ON task_scope(asset_id,exploration_id);
+
+-- Manual Reporter/Retester jobs. A running job is never automatically replayed.
+CREATE TABLE IF NOT EXISTS operation_jobs (
+    id BIGSERIAL PRIMARY KEY,
+    exploration_id BIGINT NOT NULL REFERENCES explorations(id) ON DELETE CASCADE,
+    finding_id BIGINT REFERENCES exploration_nodes(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK(kind IN ('report','report_task','retest')),
+    state TEXT NOT NULL DEFAULT 'queued' CHECK(state IN ('queued','running','completed','failed','interrupted','cancelled')),
+    notes TEXT NOT NULL DEFAULT '',
+    request_key TEXT,
+    owner_token UUID,
+    cancel_requested BOOLEAN NOT NULL DEFAULT false,
+    session_low_id BIGINT,
+    session_ids BIGINT[] NOT NULL DEFAULT '{}',
+    result JSONB NOT NULL DEFAULT '{}',
+    error TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    started_at TIMESTAMPTZ,
+    finished_at TIMESTAMPTZ,
+    UNIQUE(exploration_id,request_key)
+);
+CREATE INDEX IF NOT EXISTS idx_operation_jobs_queue ON operation_jobs(state,id);
+CREATE TABLE IF NOT EXISTS execution_limits (
+    singleton BOOLEAN PRIMARY KEY DEFAULT true CHECK(singleton),
+    tasks INTEGER NOT NULL CHECK(tasks BETWEEN 1 AND 32),
+    operations INTEGER NOT NULL CHECK(operations BETWEEN 1 AND 16)
+);
+ALTER TABLE agent_sessions ADD COLUMN IF NOT EXISTS operation_job_id BIGINT REFERENCES operation_jobs(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS idx_agent_sessions_operation ON agent_sessions(operation_job_id,id) WHERE operation_job_id IS NOT NULL;
 
 -- =====================================================================
 -- EVIDENCE — traced request/response pairs that back facts/findings.
@@ -205,6 +340,31 @@ CREATE TABLE IF NOT EXISTS evidence (
 );
 CREATE INDEX IF NOT EXISTS idx_evidence_node ON evidence(exploration_id, node_id);
 
+-- Explicit, ordered finding evidence, independent of mutable/disposable source logs.
+ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS evidence_version BIGINT NOT NULL DEFAULT 0 CHECK (evidence_version >= 0);
+-- NULL: historical report, version unknown. -1: save omitted a version while
+-- bindings existed. Neither is silently certified as based on current evidence.
+ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS report_evidence_version BIGINT CHECK (report_evidence_version >= -1);
+CREATE TABLE IF NOT EXISTS finding_evidence_snapshots (
+    id TEXT PRIMARY KEY,
+    exploration_id BIGINT NOT NULL REFERENCES explorations(id) ON DELETE CASCADE,
+    source_kind TEXT NOT NULL CHECK (source_kind IN ('traffic','activity')),
+    source_id BIGINT NOT NULL CHECK (source_id > 0),
+    content JSONB NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS finding_evidence_bindings (
+    id BIGSERIAL PRIMARY KEY,
+    finding_id BIGINT NOT NULL REFERENCES exploration_nodes(id) ON DELETE CASCADE,
+    snapshot_id TEXT NOT NULL REFERENCES finding_evidence_snapshots(id),
+    role TEXT NOT NULL CHECK (role IN ('baseline','proof','verification','supporting')),
+    note TEXT NOT NULL DEFAULT '',
+    position INT NOT NULL CHECK (position >= 0),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (finding_id, snapshot_id)
+);
+CREATE INDEX IF NOT EXISTS idx_finding_evidence_order ON finding_evidence_bindings(finding_id, position, id);
+
 -- =====================================================================
 -- RETESTS — re-verification of a finding (fixed / still reproducible / unsure).
 -- =====================================================================
@@ -216,10 +376,146 @@ CREATE TABLE IF NOT EXISTS finding_retests (
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_retests_finding ON finding_retests(finding_id);
+ALTER TABLE finding_retests ADD COLUMN IF NOT EXISTS session_id BIGINT REFERENCES agent_sessions(id) ON DELETE SET NULL;
+ALTER TABLE finding_retests ADD COLUMN IF NOT EXISTS verification JSONB NOT NULL DEFAULT '{}';
+ALTER TABLE finding_retests ADD COLUMN IF NOT EXISTS finalized BOOLEAN NOT NULL DEFAULT true;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_retests_session ON finding_retests(session_id) WHERE session_id IS NOT NULL;
+
+-- Agent configuration is global; execution/history remain task scoped.
+CREATE TABLE IF NOT EXISTS registry_seed_flags (key TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS registry_profiles (
+    key TEXT PRIMARY KEY, name TEXT NOT NULL, model TEXT NOT NULL,
+    base_url TEXT NOT NULL DEFAULT '', api_key_env TEXT NOT NULL DEFAULT '',
+    max_tokens INT NOT NULL DEFAULT 8192 CHECK (max_tokens>0),
+    retries INT NOT NULL DEFAULT 2 CHECK (retries BETWEEN 0 AND 10),
+    reasoning_effort TEXT NOT NULL DEFAULT '', enabled BOOLEAN NOT NULL DEFAULT true,
+    revision BIGINT NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS registry_agents (
+    key TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+    role TEXT NOT NULL CHECK (role IN ('goals','planner','worker','reporter','retester','custom')),
+    builtin BOOLEAN NOT NULL DEFAULT false, enabled BOOLEAN NOT NULL DEFAULT true,
+    profile_key TEXT REFERENCES registry_profiles(key),
+    max_turns INT NOT NULL DEFAULT 0 CHECK (max_turns BETWEEN 0 AND 1000),
+    run_seconds INT NOT NULL DEFAULT 1200 CHECK (run_seconds BETWEEN 0 AND 86400),
+    max_parallel INT NOT NULL DEFAULT 1 CHECK (max_parallel BETWEEN 1 AND 20)
+);
+ALTER TABLE registry_agents DROP CONSTRAINT IF EXISTS registry_agents_role_check;
+ALTER TABLE registry_agents ADD CONSTRAINT registry_agents_role_check
+    CHECK (role IN ('goals','planner','worker','reporter','retester','custom','mainagent'));
+-- Zero disables an optional run/step limit. Preserve all existing configured values.
+ALTER TABLE registry_agents ALTER COLUMN max_turns SET DEFAULT 0;
+ALTER TABLE registry_agents ALTER COLUMN run_seconds SET DEFAULT 1200;
+ALTER TABLE registry_agents DROP CONSTRAINT IF EXISTS registry_agents_max_turns_check;
+ALTER TABLE registry_agents ADD CONSTRAINT registry_agents_max_turns_check CHECK (max_turns BETWEEN 0 AND 1000);
+ALTER TABLE registry_agents DROP CONSTRAINT IF EXISTS registry_agents_run_seconds_check;
+ALTER TABLE registry_agents ADD CONSTRAINT registry_agents_run_seconds_check CHECK (run_seconds BETWEEN 0 AND 86400);
+CREATE TABLE IF NOT EXISTS registry_prompts (
+    agent_key TEXT NOT NULL REFERENCES registry_agents(key) ON DELETE CASCADE,
+    revision INT NOT NULL, body TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (agent_key,revision)
+);
+CREATE TABLE IF NOT EXISTS registry_tools (
+    name TEXT PRIMARY KEY, description TEXT NOT NULL, input_schema JSONB NOT NULL,
+    roles TEXT[] NOT NULL, enabled BOOLEAN NOT NULL DEFAULT true
+);
+CREATE TABLE IF NOT EXISTS registry_agent_tools (
+    agent_key TEXT REFERENCES registry_agents(key) ON DELETE CASCADE,
+    tool_name TEXT REFERENCES registry_tools(name) ON DELETE CASCADE,
+    PRIMARY KEY(agent_key,tool_name)
+);
+CREATE TABLE IF NOT EXISTS registry_tool_defaults (
+    agent_key TEXT PRIMARY KEY REFERENCES registry_agents(key) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS registry_agent_skills (
+    agent_key TEXT REFERENCES registry_agents(key) ON DELETE CASCADE,
+    skill_name TEXT NOT NULL, PRIMARY KEY(agent_key,skill_name)
+);
+CREATE TABLE IF NOT EXISTS registry_mcp (
+    key TEXT PRIMARY KEY, name TEXT NOT NULL,
+    transport TEXT NOT NULL CHECK (transport IN ('stdio','http','sse')),
+    command TEXT NOT NULL DEFAULT '', args JSONB NOT NULL DEFAULT '[]', url TEXT NOT NULL DEFAULT '',
+    env_refs JSONB NOT NULL DEFAULT '{}', header_refs JSONB NOT NULL DEFAULT '{}',
+    enabled BOOLEAN NOT NULL DEFAULT true, timeout_seconds INT NOT NULL DEFAULT 30 CHECK (timeout_seconds BETWEEN 1 AND 300),
+    tools JSONB NOT NULL DEFAULT '[]'
+);
+CREATE TABLE IF NOT EXISTS registry_agent_mcp (
+    agent_key TEXT REFERENCES registry_agents(key) ON DELETE CASCADE,
+    server_key TEXT REFERENCES registry_mcp(key) ON DELETE CASCADE,
+    PRIMARY KEY(agent_key,server_key)
+);
+CREATE TABLE IF NOT EXISTS registry_triggers (
+    id BIGSERIAL PRIMARY KEY, agent_key TEXT NOT NULL REFERENCES registry_agents(key) ON DELETE CASCADE,
+    event TEXT NOT NULL CHECK (event IN ('finding.created','task.completed','task.timeout','task.created','tool.called','interval')),
+    enabled BOOLEAN NOT NULL DEFAULT true, message TEXT NOT NULL,
+    filters JSONB NOT NULL DEFAULT '{}', interval_seconds INT CHECK (interval_seconds>=10),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS registry_events (
+    id BIGSERIAL PRIMARY KEY, event TEXT NOT NULL, event_key TEXT NOT NULL UNIQUE,
+    exploration_id BIGINT NOT NULL REFERENCES explorations(id) ON DELETE CASCADE,
+    data JSONB NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_registry_event_type ON registry_events(event,created_at,id);
+CREATE TABLE IF NOT EXISTS registry_conversations (
+    id UUID PRIMARY KEY, agent_key TEXT NOT NULL REFERENCES registry_agents(key),
+    exploration_id BIGINT NOT NULL REFERENCES explorations(id) ON DELETE CASCADE,
+    profile_key TEXT REFERENCES registry_profiles(key),
+    title TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'idle',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS registry_jobs (
+    id BIGSERIAL PRIMARY KEY, trigger_id BIGINT NOT NULL REFERENCES registry_triggers(id) ON DELETE CASCADE,
+    event_id BIGINT NOT NULL REFERENCES registry_events(id) ON DELETE CASCADE,
+    state TEXT NOT NULL DEFAULT 'queued' CHECK (state IN ('queued','running','completed','failed','interrupted')),
+    owner_token UUID, conversation_id UUID REFERENCES registry_conversations(id) ON DELETE SET NULL,
+    error TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), finished_at TIMESTAMPTZ,
+    UNIQUE(trigger_id,event_id)
+);
+CREATE INDEX IF NOT EXISTS idx_registry_pending_jobs ON registry_jobs(state,id);
+ALTER TABLE explorations ADD COLUMN IF NOT EXISTS conversation_only BOOLEAN NOT NULL DEFAULT false;
+
+-- Durable source events: insert in the same transaction as the result/status.
+CREATE OR REPLACE FUNCTION dream_registry_event() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE event_name TEXT; event_data JSONB; task_id BIGINT; source_key TEXT;
+BEGIN
+    IF TG_TABLE_NAME='exploration_nodes' THEN
+        IF NEW.kind<>'finding' THEN RETURN NEW; END IF;
+        event_name := 'finding.created'; task_id := NEW.exploration_id;
+        source_key := 'finding:'||NEW.id;
+        event_data := jsonb_build_object('finding_id',NEW.id,'severity',NEW.payload->>'severity','title',NEW.payload->>'title');
+    ELSIF TG_TABLE_NAME='explorations' THEN
+        IF NEW.conversation_only THEN RETURN NEW; END IF;
+        task_id := NEW.id;
+        IF TG_OP='INSERT' THEN event_name := 'task.created';
+        ELSIF NEW.status=OLD.status THEN RETURN NEW;
+        ELSIF NEW.status='achieved' THEN event_name := 'task.completed';
+        ELSIF NEW.status='timeout' THEN event_name := 'task.timeout';
+        ELSE RETURN NEW; END IF;
+        source_key := event_name||':'||NEW.id;
+        event_data := jsonb_build_object('status',NEW.status,'goal',NEW.goal);
+    ELSE
+        IF NEW.kind<>'tool_end' THEN RETURN NEW; END IF;
+        SELECT exploration_id INTO task_id FROM agent_sessions
+            WHERE id=NEW.session_id AND agent NOT IN ('custom','reporter');
+        IF task_id IS NULL THEN RETURN NEW; END IF;
+        event_name := 'tool.called'; source_key := 'tool:'||NEW.id;
+        event_data := jsonb_build_object('tool_name',NEW.name,'event_id',NEW.id);
+    END IF;
+    INSERT INTO registry_events(event,event_key,exploration_id,data)
+        VALUES(event_name,source_key,task_id,event_data) ON CONFLICT(event_key) DO NOTHING;
+    RETURN NEW;
+END $$;
+DROP TRIGGER IF EXISTS dream_finding_event ON exploration_nodes;
+CREATE TRIGGER dream_finding_event AFTER INSERT ON exploration_nodes FOR EACH ROW EXECUTE FUNCTION dream_registry_event();
+DROP TRIGGER IF EXISTS dream_task_event ON explorations;
+CREATE TRIGGER dream_task_event AFTER INSERT OR UPDATE OF status ON explorations FOR EACH ROW EXECUTE FUNCTION dream_registry_event();
+DROP TRIGGER IF EXISTS dream_tool_event ON agent_events;
+CREATE TRIGGER dream_tool_event AFTER INSERT ON agent_events FOR EACH ROW EXECUTE FUNCTION dream_registry_event();
 
 -- =====================================================================
--- SKILLS — per-agent visibility is a CODE constant (skillkit.DEFAULT_SKILL_VISIBILITY),
--- not a DB table. Only skill-invocation telemetry is persisted here.
+-- SKILLS — registry_agent_skills controls visibility; code supplies seed defaults.
+-- The table below records skill-invocation telemetry.
 -- =====================================================================
 CREATE TABLE IF NOT EXISTS skill_usage (
     id             BIGSERIAL PRIMARY KEY,
@@ -229,3 +525,113 @@ CREATE TABLE IF NOT EXISTS skill_usage (
     created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_skill_usage_exp ON skill_usage(exploration_id);
+
+-- MainAgent has its own conversation lock; it never takes the Engine task owner.
+CREATE TABLE IF NOT EXISTS task_sources (
+    exploration_id BIGINT NOT NULL REFERENCES explorations(id) ON DELETE CASCADE,
+    source_task_id BIGINT NOT NULL REFERENCES explorations(id) ON DELETE CASCADE,
+    position INT NOT NULL,
+    PRIMARY KEY(exploration_id,source_task_id),
+    CHECK (exploration_id<>source_task_id)
+);
+CREATE INDEX IF NOT EXISTS idx_task_sources_reverse ON task_sources(source_task_id);
+CREATE TABLE IF NOT EXISTS task_chat_conversations (
+    id BIGSERIAL PRIMARY KEY,
+    exploration_id BIGINT NOT NULL REFERENCES explorations(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_task_chat_conversations ON task_chat_conversations(exploration_id,id);
+CREATE TABLE IF NOT EXISTS task_chat_turns (
+    id BIGSERIAL PRIMARY KEY,
+    exploration_id BIGINT NOT NULL REFERENCES explorations(id) ON DELETE CASCADE,
+    conversation_id BIGINT NOT NULL REFERENCES task_chat_conversations(id) ON DELETE CASCADE,
+    message TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'queued' CHECK (state IN ('queued','running','completed','failed','interrupted','cancelled')),
+    reply JSONB, error TEXT,
+    request_key TEXT,
+    token UUID,
+    cancel_requested BOOLEAN NOT NULL DEFAULT false,
+    session_id BIGINT REFERENCES agent_sessions(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(), started_at TIMESTAMPTZ, ended_at TIMESTAMPTZ,
+    UNIQUE(exploration_id,request_key)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_task_chat_active ON task_chat_turns(exploration_id) WHERE state IN ('queued','running');
+CREATE INDEX IF NOT EXISTS idx_task_chat_history ON task_chat_turns(conversation_id,id);
+CREATE TABLE IF NOT EXISTS task_directives (
+    id BIGSERIAL PRIMARY KEY,
+    exploration_id BIGINT NOT NULL REFERENCES explorations(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('hint','changed','constraints','steer','kill')),
+    node_id BIGINT REFERENCES exploration_nodes(id) ON DELETE SET NULL,
+    payload JSONB NOT NULL,
+    resume_requested BOOLEAN NOT NULL DEFAULT false,
+    state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','applied','rejected')),
+    result TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(), applied_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_task_directives_pending ON task_directives(exploration_id,id) WHERE state='pending';
+CREATE INDEX IF NOT EXISTS idx_task_directives_worker ON task_directives(exploration_id,node_id,id)
+    WHERE kind IN ('steer','kill') AND state IN ('pending','applied');
+
+-- Durable UI outbox. Assign the transaction ID BEFORE the sequence ID. Readers
+-- expose only transactions older than snapshot xmin: reconnect cursors cannot
+-- skip a lower event ID belonging to a slower, still-uncommitted writer.
+CREATE SEQUENCE IF NOT EXISTS task_event_sequence;
+CREATE TABLE IF NOT EXISTS task_events (
+    id BIGINT PRIMARY KEY,
+    transaction_id BIGINT NOT NULL,
+    exploration_id BIGINT REFERENCES explorations(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    data JSONB NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX IF NOT EXISTS idx_task_events_task ON task_events(exploration_id,id);
+CREATE OR REPLACE FUNCTION dream_ui_event() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE r jsonb; tid bigint; payload jsonb; xid bigint; sid bigint;
+BEGIN
+    IF TG_OP='DELETE' THEN r:=to_jsonb(OLD); ELSE r:=to_jsonb(NEW); END IF;
+    payload:=jsonb_build_object('operation',lower(TG_OP),'table',TG_TABLE_NAME);
+    IF TG_TABLE_NAME='explorations' THEN
+        tid:=(r->>'id')::bigint;
+        payload:=payload||jsonb_build_object('id',r->>'id','status',r->>'status');
+    ELSIF TG_TABLE_NAME='exploration_nodes' THEN
+        tid:=(r->>'exploration_id')::bigint;
+        payload:=payload||jsonb_build_object('id',r->>'id','kind',r->>'kind','state',r->>'state',
+            'label',left(COALESCE(r->'payload'->>'title',r->'payload'->>'summary',r->'payload'->>'text',''),500));
+    ELSIF TG_TABLE_NAME='agent_events' THEN
+        SELECT exploration_id,node_id INTO tid,sid FROM agent_sessions WHERE id=(r->>'session_id')::bigint;
+        payload:=payload||jsonb_build_object('id',r->>'id','session_id',r->>'session_id','node_id',sid::text,
+            'kind',r->>'kind','name',r->>'name','run_id',r->>'run_id');
+    ELSIF TG_TABLE_NAME='finding_retests' THEN
+        SELECT exploration_id INTO tid FROM exploration_nodes WHERE id=(r->>'finding_id')::bigint;
+        payload:=payload||jsonb_build_object('id',r->>'id','finding_id',r->>'finding_id','conclusion',r->>'conclusion','finalized',r->'finalized');
+    ELSIF TG_TABLE_NAME='exploration_anchors' THEN
+        SELECT exploration_id INTO tid FROM exploration_nodes WHERE id=(r->>'node_id')::bigint;
+        payload:=payload||jsonb_build_object('node_id',r->>'node_id','asset_id',r->>'asset_id');
+    ELSIF TG_TABLE_NAME='exploration_edges' THEN
+        tid:=(r->>'exploration_id')::bigint;
+        payload:=payload||jsonb_build_object('src',r->>'src_id','dst',r->>'dst_id','rel',r->>'rel');
+    ELSIF TG_TABLE_NAME IN ('asset_edges','assets') THEN
+        payload:=payload||(r-'payload');
+    ELSE
+        tid:=(r->>'exploration_id')::bigint;
+        payload:=payload||jsonb_build_object('id',COALESCE(r->>'id',r->>'exploration_id'),'node_id',r->>'node_id',
+            'state',r->>'state','control_action',r->>'control_action','owner',r->>'owner','kind',r->>'kind');
+        payload:=payload||jsonb_build_object('agent',r->>'agent','phase',r->>'phase','finding_id',r->>'finding_id','asset_id',r->>'asset_id','conversation_id',r->>'conversation_id','session_id',r->>'session_id');
+    END IF;
+    IF tid IS NOT NULL AND NOT EXISTS(SELECT 1 FROM explorations WHERE id=tid) THEN tid:=NULL; END IF;
+    xid:=txid_current();
+    INSERT INTO task_events(id,transaction_id,exploration_id,kind,data)
+    VALUES(nextval('task_event_sequence'),xid,tid,TG_TABLE_NAME||'.'||lower(TG_OP),payload);
+    RETURN NULL;
+END $$;
+DO $$ DECLARE name text;
+BEGIN
+    FOREACH name IN ARRAY ARRAY['explorations','exploration_nodes','exploration_edges','exploration_anchors',
+        'assets','asset_edges','task_scope','task_executions','agent_sessions','agent_events','evidence','activity',
+        'task_chat_conversations','task_chat_turns','task_directives',
+        'finding_retests','operation_jobs'] LOOP
+        EXECUTE format('DROP TRIGGER IF EXISTS dream_ui_outbox ON %I',name);
+        EXECUTE format('CREATE TRIGGER dream_ui_outbox AFTER INSERT OR UPDATE OR DELETE ON %I FOR EACH ROW EXECUTE FUNCTION dream_ui_event()',name);
+    END LOOP;
+END $$;

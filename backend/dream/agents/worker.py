@@ -18,6 +18,7 @@ from .. import tools
 from ..llm import get_model
 from ..storage import Store
 from ._shared import get_checkpointer, make_pre_model_hook
+from ..agent_runtime import configured_agent
 
 
 def build_worker_agent(
@@ -41,10 +42,8 @@ def build_worker_agent(
         + tools.make_skill_tools(store, "worker", skill_names or [])
         + domain_tools
     )
-    return create_react_agent(
-        get_model(),
-        tools.harden(tool_set),
-        prompt=system_prompt,  # role + constraints + pinned intent mandate
-        checkpointer=get_checkpointer(),
-        pre_model_hook=make_pre_model_hook(drain_steer),
+    return configured_agent(store, 'worker', system_prompt, tool_set, get_model,
+        checkpointer=get_checkpointer(store),
+        pre_model_hook=make_pre_model_hook(drain_steer,
+            store=store if issubclass(type(store), Store) else None, intent_id=intent_id),
     )

@@ -6,7 +6,8 @@ from langgraph.prebuilt import create_react_agent
 from .. import tools
 from ..llm import get_model
 from ..storage import Store
+from ..agent_runtime import configured_agent
 
 
 def build_goals_agent(store: Store, system: str):
-    return create_react_agent(get_model(), tools.harden(tools.make_goals_tools(store)), prompt=system)
+    return configured_agent(store, 'goals', system, tools.make_goals_tools(store), get_model)

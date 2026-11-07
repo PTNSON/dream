@@ -36,32 +36,35 @@ class Config:
 
     # Number of concurrent worker agents per task (default is 3).
     workers: int = int(os.environ.get("DREAM_WORKERS", "3"))
+    # Managed tasks run in separate processes; each has its own worker pool.
+    max_tasks: int = int(os.environ.get('DREAM_MAX_TASKS', '1'))
+    max_operations: int = int(os.environ.get('DREAM_MAX_OPERATIONS','2'))
+    operation_timeout_seconds: float = float(os.environ.get('DREAM_OPERATION_TIMEOUT','900'))
+    trace_agents: bool = os.environ.get("DREAM_TRACE", "0").lower() in ("1", "true", "yes")
     # Debounce window: coalesce a burst of graph changes into one planner round.
     debounce_seconds: float = float(os.environ.get("DREAM_DEBOUNCE", "0.8"))
     # Heartbeat: periodic fallback planner wake even with no edge signal.
     heartbeat_seconds: float = float(os.environ.get("DREAM_HEARTBEAT", "600"))
-    # Per-agent step budget (LangGraph recursion_limit). This is a PATHOLOGICAL-LOOP guard,
-    # NOT a work budget — matching ScopeWeaver's max_turns=0 (unlimited steps). Work is
-    # bounded by the per-intent wall clock (run_timeout_seconds) + settlement instead, so an
-    # intent runs to completion ('done') rather than being cut mid-exploration ('exhausted').
-    max_turns: int = int(os.environ.get("DREAM_MAX_TURNS", "80"))
+    # Optional per-agent step cap. Zero means unlimited, matching ScopeWeaver.
+    max_turns: int = int(os.environ.get("DREAM_MAX_TURNS", "0"))
 
     # Deadline + settlement (ScopeWeaver's budget model: cut by WALL CLOCK, not step count).
     # Whole-task wall-clock budget in seconds (0 = unlimited). On expiry the engine stops
     # dispatching new intents and drives a final settlement round. Hard outer stop.
-    deadline_seconds: float = float(os.environ.get("DREAM_DEADLINE", "1800"))
-    # Per-intent wall-clock budget (10 min). On expiry the worker is cut and a settlement turn
+    deadline_seconds: float = float(os.environ.get("DREAM_DEADLINE", "0"))
+    # Per-intent wall-clock budget (20 min, matching Weaver's current default).
+    # On expiry the worker is cut and a settlement turn
     # saves found facts. This — not max_turns — is what bounds a worker, so intents finish with
     # real results instead of churning.
-    run_timeout_seconds: float = float(os.environ.get("DREAM_RUN_TIMEOUT", "600"))
+    run_timeout_seconds: float = float(os.environ.get("DREAM_RUN_TIMEOUT", "1200"))
     # Step budget for the forced settlement turn.
     settle_turns: int = int(os.environ.get("DREAM_SETTLE_TURNS", "8"))
-    # Finite wall-clock bounds for a planner round and the full task wrap-up window.
-    planner_timeout_seconds: float = float(os.environ.get("DREAM_PLANNER_TIMEOUT", "120"))
+    # Planner has no independent cutoff by default; a task deadline still bounds it.
+    planner_timeout_seconds: float = float(os.environ.get("DREAM_PLANNER_TIMEOUT", "0"))
     settle_timeout_seconds: float = float(os.environ.get("DREAM_SETTLE_TIMEOUT", "60"))
     # Stagnation guard: stop after this many consecutive planner rounds with NO new
     # finding/fact (0 = disabled). Backstop against churn, fires before the deadline.
-    stagnation_rounds: int = int(os.environ.get("DREAM_STAGNATION_ROUNDS", "4"))
+    stagnation_rounds: int = int(os.environ.get("DREAM_STAGNATION_ROUNDS", "0"))
 
     # Compaction: approximate token budget before the pre-model hook trims history.
     compaction_tokens: int = int(os.environ.get("DREAM_COMPACTION_TOKENS", "30000"))
@@ -104,7 +107,17 @@ class Config:
     proxy_confdir: str = os.environ.get("DREAM_PROXY_CONFDIR", "./dream-proxy")
 
     def __post_init__(self):
-        for name in ("planner_timeout_seconds", "settle_timeout_seconds"):
+        if not 1 <= self.max_tasks <= 32:
+            raise ValueError('DREAM_MAX_TASKS must be from 1 to 32')
+        if not 1 <= self.max_operations <= 16 or not math.isfinite(self.operation_timeout_seconds) or self.operation_timeout_seconds <= 0:
+            raise ValueError('operation concurrency must be 1..16 and timeout must be finite and positive')
+        for name in ("deadline_seconds", "run_timeout_seconds", "planner_timeout_seconds"):
+            value = getattr(self, name)
+            if not math.isfinite(value) or value < 0:
+                raise ValueError(f"{name} must be finite and nonnegative (0 = unlimited)")
+        if not 0 <= self.max_turns <= 1000 or self.stagnation_rounds < 0:
+            raise ValueError('max_turns must be 0..1000 and stagnation_rounds nonnegative')
+        for name in ("settle_timeout_seconds",):
             value = getattr(self, name)
             if not math.isfinite(value) or value <= 0:
                 raise ValueError(f"{name} must be finite and greater than zero")

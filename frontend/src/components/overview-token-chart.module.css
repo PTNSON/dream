@@ -1,0 +1,11 @@
+.chart { width: 100%; min-width: 0; height: 240px; align-self: center; font-family: inherit; }
+.chart :global(.recharts-surface:focus-visible) { outline: 2px solid #323e49; outline-offset: -2px; border-radius: 4px; }
+.empty { display: flex; height: 100%; align-items: center; justify-content: center; padding: 16px; color: #515b64; font-size: 13px; line-height: 20px; text-align: center; }
+.tooltip { min-width: 210px; padding: 12px; border: 1px solid #d7dbde; border-radius: 7px; background: #fff; color: #242a30; box-shadow: 0 4px 16px #18212b14; font-size: 12px; line-height: 18px; }
+.tooltip > strong { display: block; margin-bottom: 9px; font-weight: 600; }
+.tooltip > div, .tooltip span { display: flex; align-items: center; }
+.tooltip > div { justify-content: space-between; gap: 24px; margin-top: 6px; }
+.tooltip span { gap: 7px; }
+.tooltip i { width: 7px; height: 7px; border-radius: 2px; }
+.tooltip b { font-weight: 600; font-variant-numeric: tabular-nums; }
+.tooltip .tooltipTotal { margin-top: 10px; padding-top: 8px; border-top: 1px solid #e6e9ec; }

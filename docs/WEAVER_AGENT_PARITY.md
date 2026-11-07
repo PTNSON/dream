@@ -1,5 +1,9 @@
 # Đối chiếu agent Dream với ScopeWeaver
 
+> Bản dưới giữ mốc lịch sử 2026-10-29, nhiều khoảng thiếu đã được triển khai sau đó.
+> Đọc trạng thái cập nhật đủ 32 nhóm tại
+> [WEAVER_IMPLEMENTATION_REVIEW_2026-11-03.md](WEAVER_IMPLEMENTATION_REVIEW_2026-11-03.md).
+
 Ngày: 2026-10-29. Đây là rà soát tĩnh source, không phải chứng nhận tương đương toàn bộ hệ thống.
 
 ## Kết luận và phạm vi

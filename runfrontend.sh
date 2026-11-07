@@ -1,17 +1,7 @@
 #!/usr/bin/env bash
-# One command to launch the Dream web dashboard: DB + API (docker) + frontend (Next.js).
-#   ./runfrontend.sh   (from the repo root)
-# Ctrl+C stops the UI; `docker compose stop db api` stops the backend.
-set -e
+# Start the production UI, API and database; requires Docker Engine + Compose v2+.
+set -euo pipefail
 cd "$(dirname "$0")"
-
-echo "[1/2] Starting DB + API (docker)..."
-if ! docker compose up -d db api; then
-  echo ">> Could not start docker services. Is Docker running?"
-  exit 1
-fi
-
-echo "[2/2] Starting web UI at http://localhost:8386  (Ctrl+C to stop)"
-cd frontend
-[ -d node_modules ] || { echo "Installing frontend deps (first run)..."; npm install; }
-npm run dev
+docker compose up -d --build --wait --wait-timeout 180
+echo "Dream is ready. Open the web port (default: http://localhost:8386)."
+echo "Stop: docker compose stop"

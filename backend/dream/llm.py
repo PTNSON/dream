@@ -20,6 +20,29 @@ from langchain.chat_models import init_chat_model
 from .config import CONFIG
 
 _model = None
+_profile_models = {}
+
+
+def get_profile_model(profile):
+    import os
+    if not profile['enabled']:
+        raise ValueError('selected model profile is disabled')
+    api_key = os.environ.get(profile['api_key_env'], '') if profile['api_key_env'] else ''
+    if profile['api_key_env'] and not api_key:
+        raise ValueError('model profile credential environment variable is not set')
+    key = (profile['key'], profile['revision'], api_key)
+    if key not in _profile_models:
+        kw = {'max_retries': profile['retries'], 'max_tokens': profile['max_tokens']}
+        if profile['base_url']:
+            kw['base_url'] = profile['base_url']
+        if api_key:
+            kw['api_key'] = api_key
+        if profile['reasoning_effort']:
+            kw['model_kwargs'] = {'reasoning_effort': profile['reasoning_effort']}
+        if len(_profile_models) >= 32:
+            _profile_models.clear()
+        _profile_models[key] = init_chat_model(profile['model'], **kw)
+    return _profile_models[key]
 
 
 def get_model():

@@ -7,8 +7,9 @@ asyncpg>=0.30.0
 httpx>=0.27.0
 idna>=3.0
 python-dotenv>=1.0.0
+mcp==1.26.0
 
-# Dashboard API (api/ — python -m api.main): read-only HTTP layer over the Store.
+# Dashboard + authenticated agent configuration and conversation API.
 fastapi>=0.115.0
 uvicorn>=0.32.0
 

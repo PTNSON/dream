@@ -1,5 +1,107 @@
 # Exploration graph and Reporter regression tests
 
+`test_overview.py` validates the read-only global dashboard on isolated PostgreSQL:
+conversation exclusion, confirmed/unrated finding counts, task execution states,
+JavaScript-safe string IDs, all-time counts versus 7/30-day GMT+7 buckets, and HTTP
+auth/validation/no-store. No provider or target calls. See
+[Dashboard UI](../../docs/DASHBOARD_UI_2026-11-05.md).
+
+`test_mainagent_delivery_recovery.py` covers scheduler recovery after transient polling
+errors (including an active model call), readiness health, logged runner failures,
+explicit interruption without replay, pool/lock cleanup, persistent task-local hints,
+delivery transaction rollback and deferred commands during resume. A real owner process
+is killed before the worker hook and after its synchronous checkpoint, then resumed
+with the actual Engine/worker/LangGraph stack to verify correction delivery and message-ID
+deduplication. Applied kill commands also survive recreation. No target/provider calls.
+
+`test_task_chat_sources.py` covers actual MainAgent LangGraph/tool/checkpoint turns,
+conversation restoration/isolation, idempotency, Engine-owner coexistence, cancellation,
+orphan recovery/token fencing, durable planner/worker commands and delivery to an actual
+owner subprocess. Direct-source pagination/evidence snapshots/proofs/local derivation,
+no recursive source access, mutation isolation, unchanged coverage and authenticated
+FE contracts are exercised on isolated PostgreSQL with scripted models only.
+See [MainAgent/source-task contracts](../../docs/MAINAGENT_SOURCE_TASKS.md).
+
+`test_application_api.py` completes the six-step backend flow: task/traffic/evidence/report
+and artifact reads, >1000-finding export, durable commit-safe event cursors/rollback/SSE,
+manual job idempotency/progress/cancel/orphan proof recovery, global CLI admission and
+interrupted Goals normalization. A real uvicorn/local HTTP run exercises create/run,
+pause/resume, file/evidence/report, fresh Retester tools, SSE disconnect/reconnect and
+backend kill/restart during both Reporter and Retester. Models are scripted and the
+target is loopback only; task subprocess isolation is covered by the existing real
+process suites. See [API completion](../../docs/CORE_API_COMPLETION_2026-11-04.md).
+
+`test_graph_api.py` covers global/task asset and exploration graph reads, independent
+node/edge cursors with endpoint summaries, >100 nodes/edges and JavaScript-safe bigint IDs,
+filters/ancestor cycles, shared-parent/foreign-task isolation and legacy bad edges,
+node/asset details, neighbor/ref/task-link paging, report freshness and full history
+payload/tool-name correlation. Real PostgreSQL read-only snapshots are checked while a
+writer commits, plus auth/404/validation and HTTP contracts. No model/target calls.
+See [graph API contracts](../../docs/GRAPH_READ_API.md).
+
+`test_task_control.py` covers authenticated Pause/Resume/Stop, immutable stopped outcome,
+queue/bootstrap/resume state conflicts, owner/job drain acknowledgement, unchanged deadlines,
+actual Engine/LangGraph checkpoint preservation, direct CLI controls and process control
+after losing the old manager's OS handle. A real child that ignores cancellation exercises
+the private-entrypoint hard-stop watchdog. Auxiliary registry cancellation, interval suppression,
+schema upgrades and completion/Stop races are included. Fixtures use scripted models/local
+graph writes and isolated PostgreSQL; no provider/target calls. See
+[task control](../../docs/TASK_CONTROL.md).
+
+`test_task_manager.py` covers atomic task creation, authenticated Start/status/dequeue,
+FIFO/idempotency, competing admissions, exclusive owners, process/job connection loss,
+standby schedulers, real subprocess kill/recovery/shutdown, preserved deadlines and
+Goals not rerunning. The process fixture shares the production CLI runner but replaces
+Goals/Engine with local graph writes. `test_proxy_scope.py` exercises actual OS-assigned
+proxy listeners with loopback HTTP servers. No LLM provider or target is contacted.
+See [task manager contracts](../../docs/TASK_MANAGER.md).
+
+`test_transcript.py` covers real model/tool history exports, tool result/error name
+correlation, >100 sessions/events, consistent live snapshots without blocking writers,
+task/session/intent/cursor isolation, full Unicode/large payloads, atomic file writes
+and cancellation cleanup, authenticated downloads and a fresh CLI process without a model.
+
+`test_registry.py` covers agent/prompt CRUD and concurrent edits, real per-agent
+profile/tool/skill selection, Worker mandate preservation, persisted custom chats,
+authenticated management/message/replay APIs, transactional event/trigger jobs,
+parallel limits, interrupted runs and actual SDK stdio/HTTP/SSE MCP execution with
+subprocess cleanup. All models are scripted and MCP/HTTP servers are local fixtures.
+
+`test_goal_report_completion.py` checks immediate all-goals completion/cancellation,
+terminal claim admission, owned resume with stale-report synthesis, evidence-version
+conflicts and atomic saves, legacy/unversioned reports, concurrent binding/save,
+Markdown/JSON freshness markers and scripted Reporter conflict recovery. Coverage
+semantics are unchanged; existing anchor/scope/coverage regressions remain applicable.
+
+`test_finding_evidence.py` covers optional strict reference schemas, ordered/deduplicated
+HTTP/command snapshots, atomic rollback, task/assignment boundaries, source changes or
+deletion, concurrent append/CAS/opposite order, paging/fenced reads, corrupt snapshot
+refusal, task deletion, actual scripted Worker/Reporter tool calls and Markdown/JSON.
+It uses stored fixtures only; no target/provider calls. See
+[finding evidence contracts](../../docs/FINDING_EVIDENCE_CONTRACTS.md).
+
+`test_retest.py` covers current-session proof IDs and cross-task/run isolation,
+fixed/control/auth requirements, pending verdicts, atomic/idempotent finalization,
+re-confirmation after recurrence, explicit inconclusive results, missing history,
+duplicate saves, rollback, actual engine cancellation and timeout/model errors after
+staging fixed. Real LangGraph callbacks persist HTTPX MockTransport fixture responses;
+no target or provider is contacted. See [retest contracts](../../docs/RETEST_CONTRACTS.md).
+
+`test_recovery.py` and `fixtures/recovery_process.py` cover PostgreSQL checkpoints,
+exclusive owners/stale-write and tool fencing, owner connection loss, slow transactions,
+persisted budgets, Weaver-style continuation after unfinished tools, partial parallel
+results, reopening old review lists, missing checkpoints and legacy/version rejection.
+Real subprocess kills verify CLI resume after committed effects. Scripted models do
+not repeat old effects; a model is allowed to choose a new call for the same action.
+No provider or target is called. See [task recovery](../../docs/TASK_RECOVERY.md).
+
+`test_agent_logging.py` covers operator sessions/model/tool callbacks, concurrent
+intent/task isolation, tool pairing/errors/cancellation, cursor replay, dedup and
+schema rebootstrap, raw returned message content without provider config dumps,
+live preview vs stored payload, incomplete-log handling and a fresh CLI subprocess
+that replays history without a model. Logs are separate from agent-facing traces.
+See [operator history](../../docs/AGENT_HISTORY.md).
+
 The suite also covers agent goal-proof/context contracts in `test_agent_context.py`:
 atomic proof writes, invalid/missing evidence, competing proofs and rollback; finding
 parents and task-local lineage; accurate frontier totals; paginated trace indexes and

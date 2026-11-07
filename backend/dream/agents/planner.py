@@ -13,6 +13,7 @@ from .. import tools
 from ..llm import get_model
 from ..storage import Store
 from ._shared import make_pre_model_hook
+from ..agent_runtime import configured_agent
 
 
 def build_planner_agent(
@@ -30,5 +31,5 @@ def build_planner_agent(
         + tools.make_web_tools(store, None, workdir)
         + tools.make_skill_tools(store, "planner", skill_names or [])
     )
-    return create_react_agent(
-        get_model(), tools.harden(tool_set), prompt=system, pre_model_hook=make_pre_model_hook())
+    return configured_agent(store, 'planner', system, tool_set, get_model,
+                            pre_model_hook=make_pre_model_hook())

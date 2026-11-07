@@ -19,6 +19,7 @@ from ..config import CONFIG
 from ..execution import require_actions
 from ..guard import get_guard
 from ..processes import run_shell
+from ..recovery import verify_owner
 from ..proxy import proxy_env
 from ._spill import spill
 
@@ -39,6 +40,7 @@ def make_shell_tools(store, intent_id: Optional[int], workdir: str) -> list:
         pe = proxy_env()
         env = {**os.environ, **pe} if pe else None
         try:
+            await verify_owner()
             require_actions()  # Approval may have waited until after the budget expired.
             rc, out, timed_out = await run_shell(command, workdir, env, CONFIG.command_timeout)
         except Exception as e:  # noqa: BLE001

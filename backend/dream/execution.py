@@ -13,6 +13,7 @@ _SAVE_TOOLS = frozenset({
     "expand_digest", "get_worker_output", "get_worker_trace", "search_worker_traces",
     "traffic_search", "traffic_get", "read_file", "write_file", "edit_file", "list_dir",
     "glob_search", "grep_search", "get_finding_detail", "update_finding_report",
+    "get_finding_evidence", "bind_finding_evidence",
 })
 
 
@@ -22,12 +23,13 @@ class RunControl:
     parent: RunControl | None = None
     wrapping_up: bool = False
     stopped: bool = False
+    owner_guard: object = None
 
     def is_stopped(self) -> bool:
-        return self.stopped or (self.parent is not None and self.parent.is_stopped())
+        return self.stopped or (self.owner_guard is not None and not self.owner_guard()) or (self.parent is not None and self.parent.is_stopped())
 
     def active(self) -> bool:
-        return (not self.stopped and not self.wrapping_up
+        return (not self.is_stopped() and not self.wrapping_up
                 and (self.deadline is None or monotonic() < self.deadline)
                 and (self.parent is None or self.parent.active()))
 

@@ -1,13 +1,80 @@
 # D.R.E.A.M
 
+## Quick start
+
+Requires Docker Engine / Docker Desktop with Docker Compose v2 or newer. From this
+checkout, start the production web UI, API and PostgreSQL together:
+
+```sh
+docker compose up -d --build
+```
+
+Open **http://localhost:8386** once the services are healthy. No host Node.js, Python,
+manual database setup or manual internal API token is needed. The first build downloads
+the images and dependencies. `runfrontend.bat` (Windows) or `bash runfrontend.sh`
+(Linux/macOS) runs the same stack and waits until it is ready.
+
+To execute agents, copy `.env.example` to `.env`, set your model and provider key,
+then run the command again. Opening the UI itself does not require a provider key.
+Provider keys are not included. Agents without an assigned registry profile use the
+global model configuration. Explicitly assigned profiles take precedence and remain
+stored in PostgreSQL; changing `.env` does not overwrite them.
+
+Targets are managed separately. Compose does **not** start Juice Shop or another lab.
+For an existing target container, attach it to Dream's network and use its container
+hostname; `localhost` inside the API container refers to the API container itself.
+See [Vietnamese setup and target networking](run.md).
+
+Stop with `docker compose stop`; inspect startup with `docker compose ps` and
+`docker compose logs --tail=100 api web`. PostgreSQL and internal credentials persist
+in named volumes, while reports, work files and proxy data persist in host folders.
+
+## Implementation notes
+
+Before building the full control UI, read the
+[2026-11-04 core/UI readiness audit](docs/CORE_UI_READINESS_2026-11-04.md).
+MainAgent scheduler retry and directive handoff recovery are implemented; the audit
+records remaining API/UI integration work and deployment conditions.
+
+Task-bound **MainAgent chat and direct source-task results** are implemented for FE:
+persisted conversations/turns/checkpoints, independent chat cancellation, durable
+planner/worker directives across processes, and read-only Fact/Finding/evidence reuse.
+See [MainAgent/source-task API](docs/MAINAGENT_SOURCE_TASKS.md). Coverage is unchanged.
+
+The six-step backend/API flow is now implemented: admission/control, complete read/export
+surfaces, durable SSE, manual Reporter/Retester jobs and HTTP lifecycle/restart tests.
+See [core API completion](docs/CORE_API_COMPLETION_2026-11-04.md) for endpoints and setup.
+Coverage is unchanged. The Dashboard/Tasks frontend is implemented; broader Weaver
+modes/model-routing work is separate.
+
+Agent management now has a database registry, prompt versions, model profiles,
+tool/skill/MCP assignments, persisted custom conversations and trigger jobs with
+authenticated APIs. See [Agent registry](docs/AGENT_REGISTRY.md) for setup and API
+contracts. The management UI is still pending; the task lifecycle API is implemented.
+
+Task admission now supports authenticated creation/Start, a PostgreSQL FIFO queue,
+`DREAM_MAX_TASKS` and one isolated process per managed task. Direct CLI and API tasks
+share the same runner. See [Task manager](docs/TASK_MANAGER.md) for requests, restart
+behavior and limitations. [Pause/Resume/Stop](docs/TASK_CONTROL.md) are now available,
+with durable commands that also reach managed processes surviving an API restart.
+
+Authenticated [graph read APIs](docs/GRAPH_READ_API.md) now expose the global Asset Graph,
+task Asset/Coverage Graph and task Exploration Graph, with independent node/edge cursors,
+node/asset details, neighbors/references, direct task links and agent history for the future UI.
+
+Export full agent/tool history with `--logs <task> --format jsonl --out <file>`;
+filter by `--intent` or `--session`. JSONL preserves full recorded payloads and tool
+run IDs. See [JSONL history](docs/JSONL_HISTORY.md) for CLI/API downloads and schema.
+
 > **Dynamic Reconnaissance and Exploitation with Autonomous Multi-agents**
 
 A **two-graph + planner/worker + event-driven engine** agent architecture for authorized
 security testing, built in Python on LangGraph.
 
-This is a learning/skeleton codebase. It keeps the parts that actually make the architecture
-work and leaves the rest (traffic-recording proxy, approval gate, compaction, LLM pool/
-failover, retester, deadline coordinator) for later.
+This is a learning project with a working CLI core, task service, Dashboard/Tasks UI,
+proxy, guarded tools, deadlines, agent history/recovery, Reporter/Retester and an agent
+registry. The registry management UI, specialized orchestration modes and model
+failover remain in progress.
 
 > **Authorization.** The included domain tool only reads HTTP response headers, but this is a
 > testing framework. Use it only against systems you own or are explicitly authorized to test.
@@ -55,15 +122,15 @@ reliably inferred from a multi-asset intent.
 
 ## Layout
 
-Top level separates the backend from the (future) frontend; the backend is split into
+Top level separates the backend from the frontend; the backend is split into
 packages so each layer grows by _adding a file_, not editing a monolith (one concern per file).
 
 ```
 dream/                        project root
-  docker-compose.yml          db + backend + lab target (+ future frontend)
+  docker-compose.yml          db + API + production web UI + internal auth bootstrap
   .env / .env.example         configuration
   out/                        reports / artifacts (host-visible)
-  frontend/                   (future) web UI
+  frontend/                   Next.js Dashboard/Tasks UI + Dockerfile
   backend/                    the Python backend
     Dockerfile                bundled toolchain image
     requirements.txt
@@ -94,6 +161,22 @@ dream/                        project root
 
 ## Core loop fidelity
 
+Agent history is stored in PostgreSQL for CLI/Engine invocations of all five roles.
+Add `--trace` to your existing run command (or set `DREAM_TRACE=1` in `.env`) to echo
+model/tool events to stderr. Replay with `python -m dream.main --logs <task_id>`,
+optionally `--intent <intent_id> --after-event <cursor> --limit 100 --format json`.
+See [agent history](docs/AGENT_HISTORY.md) for Docker commands, paging and failure
+semantics. This is operator history, separate from worker checkpoints.
+
+New durable tasks can continue with `python -m dream.main --resume <task_id> --trace`.
+PostgreSQL ownership prevents concurrent runs of the same task, checkpoints preserve
+worker conversations, and original task/intent deadlines survive restart. Resume follows
+Weaver's conversation policy: discard unfinished trailing tool calls, append
+"Continue execution." and let the model continue, without a manual review/skip step.
+Pending tasks are not mechanically replayed, but the model may choose the action again. See
+[task recovery](docs/TASK_RECOVERY.md) for Docker commands, legacy/version/workdir
+restrictions and the owner-bound Store contract. Pause/resume is also available in Tasks.
+
 Goal proof and agent context contracts are documented in
 [docs/AGENT_CONTEXT_CONTRACTS.md](docs/AGENT_CONTEXT_CONTRACTS.md).
 `prove_goal` requires a confirmed fact/finding node ID from the current task and a
@@ -105,6 +188,13 @@ Deadline/cancellation behavior and its limits are documented in
 [docs/DEADLINE_CANCELLATION.md](docs/DEADLINE_CANCELLATION.md). New work/probes are
 blocked during wrap-up; Planner, goal decomposition, Retester and settlement have
 finite waits. Command cancellation also cleans up owned child processes.
+
+[Retest verdict contracts](docs/RETEST_CONTRACTS.md) require fresh probe results from
+the current session for fixed/reproducible, with a separate working control and any
+required authentication check for fixed. Verdicts apply only after successful agent
+completion; timeout/errors remain inconclusive. Reproduced findings become confirmed
+again. These checks establish evidence provenance and prerequisites, not semantic
+proof that the model's conclusion is correct.
 
 [Scope and asset contracts](docs/SCOPE_ASSET_CONTRACTS.md) define exact URL origins,
 explicit host/port and literal-IP CIDRs. Empty scope blocks HTTP; redirects are checked
@@ -129,9 +219,9 @@ The planner→intent→queue→claim→writeback→wake loop, including:
 | Pinned worker mandate       | `engine.py` `_worker_system`                                                                                      | the intent lives in the SYSTEM prompt (never compacted); only the degradable overview rides in the user message                                                              |
 | Output spill (not truncate) | `tools/_spill.py`                                                                                                 | large `run_command` / `http_request` output is saved to `cmd-output/` and the model gets a head + `read_file` pointer                                                        |
 | Cold-graph digest           | `storage/coldgraph.py`; `engine.py` per-round `cold_maintain`; `expand_digest` tool                               | settled nodes go cold, then fold into a `digest` node; `graph_overview` shows the digest instead of the individual nodes, keeping planner context small as the graph grows   |
-| LLM failover / retry        | `llm.py`                                                                                                          | `.with_retry()` + `.with_fallbacks()` over `DREAM_MODEL_FALLBACKS`                                                                                                           |
+| Model profiles and retry     | `llm.py` + `registry.py` | Per-agent profile, conversation override, global env fallback; provider retries and revision cache; no task profile failover chain |
 | Recording MITM proxy        | `proxy.py` (mitmproxy) + `storage/evidence.py`                                                                    | captures ALL tool traffic (run_command/curl/sqlmap + http_request) as evidence; subprocesses inherit HTTP(S)\_PROXY + the proxy CA. Off → falls back to tool-layer evidence. |
-| Editable prompts            | `storage/prompts.py` (`agent_prompts`)                                                                            | planner/worker/goals/retester prompts live in the DB (seeded from the code constants); tune at runtime with `set_prompt`, no recompile                                       |
+| Prompt registry             | `registry.py` + `agent_runtime.py` | Full code defaults seed versioned DB prompts; runtime overrides, revision checks and reset; Worker mandate remains pinned |
 | Retester                    | `agents/retester.py`, `tools/retest.py`; `main.py --retest <id> --task <exp>`                                     | re-verifies a finding → reproducible / fixed / cannot_confirm                                                                                                                |
 | Side-questions              | `tools/graph.py` `ask_side_question`                                                                              | answers a sub-question in a separate one-shot context                                                                                                                        |
 | Report / export             | `storage/report.py` + `report.py`; auto-written after a run; `main.py --report <exp> --format md\|json [--out f]` | goals, findings (evidence + retests + lineage), facts, assets (hierarchy), coverage                                                                                          |
@@ -139,10 +229,25 @@ The planner→intent→queue→claim→writeback→wake loop, including:
 ## Finding reports (Reporter)
 
 The Reporter writes an evidence-based Markdown report for one confirmed finding.
-Its five tools read finding details, source-intent lineage, affected assets, worker
+
+Reports now store the evidence version they were written against. If bound evidence
+changes, exports retain the old report with a regeneration notice; saves with an old
+version are rejected. Historical reports with unknown versions are marked unversioned.
+Tasks with all goals met stop active workers without waiting for queued intents;
+pending report writers still finish within their existing time limit. Coverage is
+unchanged. See [goal/report completion](docs/GOAL_REPORT_COMPLETION.md).
+Its six tools read finding details, source-intent lineage, affected assets, worker
 steps (including recorded output), and captured traffic, then save `payload.report`.
 It has no shell, filesystem, web-request, scanning, or domain tools. The report covers
 overview, impact, affected scope, reproduction, evidence, PoC, root cause and remediation.
+
+Workers may attach inspected `traffic_refs` and `trace_refs` when reporting a finding,
+or append them with `bind_finding_evidence`. Finding creation and its initial evidence
+snapshots commit atomically. Reporter/Retester read preserved copies through
+`get_finding_evidence`, even after source traffic/logs change or disappear. HTTP refs
+remain optional, like Weaver; task-wide traffic is never automatically assigned as
+proof. See [finding evidence contracts](docs/FINDING_EVIDENCE_CONTRACTS.md) for the
+source comparison, versions, ordering, capture limits and remaining report freshness work.
 
 From `backend/`, with the normal database/model configuration:
 
@@ -157,6 +262,12 @@ existing synthesized reports. Dismissed findings are skipped. It reports partial
 continues with other findings, and exits with status 1 if any synthesis fails.
 `--report` only exports stored data and does not call an LLM. Markdown uses the synthesized
 report when present and otherwise retains the original detail/PoC rendering; JSON keeps both.
+
+Docker Compose forwards `DREAM_AUTO_REPORT`, `DREAM_REPORT_TIMEOUT` and `DREAM_WORKERS`
+from `.env`. It keeps `/app/dream-work` in host `./dream-work` and `/app/dream-proxy`
+in host `./dream-proxy`, so PoCs, spilled output and proxy CA files survive `--rm`.
+Both runtime directories are ignored by Git. This does not restore files lost in old
+containers or persist the agent conversation currently held in RAM.
 
 Set `DREAM_AUTO_REPORT=1` to generate reports in the background after workers save findings
 (also during settlement). It defaults to `0`. Each session is bound to the exact saved

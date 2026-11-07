@@ -42,8 +42,8 @@ class StoreBase:
     # ---- task / exploration lifecycle -------------------------------------
 
     @classmethod
-    async def create_task(cls, pool: asyncpg.Pool, goal: str, description: str = ""):
-        async with pool.acquire() as con:
+    async def create_task(cls, pool: asyncpg.Pool, goal: str, description: str = "", *, source_task_ids=None):
+        async with pool.acquire() as con, con.transaction():
             row = await con.fetchrow(
                 "INSERT INTO explorations(goal, description) VALUES($1,$2) RETURNING id",
                 goal, description,
@@ -54,11 +54,13 @@ class StoreBase:
                 "VALUES($1,'begin',$2,'open')",
                 row["id"], {"goal": goal},
             )
+            from .sources import insert_sources
+            await insert_sources(con, row['id'], source_task_ids)
         return cls(pool, row["id"])
 
     async def set_status(self, status: str) -> None:
         async with self.pool.acquire() as con:
-            await con.execute("UPDATE explorations SET status=$2 WHERE id=$1", self.exp_id, status)
+            await con.execute("UPDATE explorations SET status=$2 WHERE id=$1 AND (status<>'stopped' OR $2='stopped')", self.exp_id, status)
 
     async def status(self) -> str:
         async with self.pool.acquire() as con:

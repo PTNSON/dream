@@ -1,14 +1,48 @@
-# Dream lab: Postgres + the bundled Dream image + an intentionally-vulnerable target.
-#
-#   cp .env.example .env            # set ANTHROPIC_API_KEY (or OPENAI_API_KEY) + DREAM_MODEL
-#   docker compose up -d db juice   # start the DB and the lab target
-#   docker compose build dream
-#   docker compose run --rm dream \
-#       python -m dream.main --goal "Find SQL injection in http://juice:3000" \
-#                            --desc "Only test juice:3000; isolated lab."
-#
-# The "juice" service is OWASP Juice Shop — a deliberately vulnerable app for authorized
-# practice. Only ever point Dream at targets you own or are authorized to test.
+# Start the complete app: docker compose up -d --build
+# UI: http://localhost:8386. Configure a provider key in .env before running agents.
+# Targets (including Juice Shop) are managed separately; none are started here.
+
+x-backend: &backend
+  build: ./backend
+  image: dream-backend:local
+
+x-agent-environment: &agent-environment
+  DREAM_PG_DSN: postgresql://dream:dream@db:5432/dream
+  DREAM_MODEL: ${DREAM_MODEL:-anthropic:claude-sonnet-4-5}
+  ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+  OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+  DREAM_LLM_BASE_URL: ${DREAM_LLM_BASE_URL:-}
+  DREAM_LLM_API_KEY: ${DREAM_LLM_API_KEY:-}
+  DREAM_MODEL_RETRIES: ${DREAM_MODEL_RETRIES:-2}
+  DREAM_MAX_OUTPUT_TOKENS: ${DREAM_MAX_OUTPUT_TOKENS:-8192}
+  DREAM_REASONING_EFFORT: ${DREAM_REASONING_EFFORT:-}
+  DREAM_WORKERS: ${DREAM_WORKERS:-3}
+  DREAM_MAX_TASKS: ${DREAM_MAX_TASKS:-1}
+  DREAM_MAX_OPERATIONS: ${DREAM_MAX_OPERATIONS:-2}
+  DREAM_OPERATION_TIMEOUT: ${DREAM_OPERATION_TIMEOUT:-900}
+  DREAM_TRACE: ${DREAM_TRACE:-0}
+  DREAM_DEBOUNCE: ${DREAM_DEBOUNCE:-0.8}
+  DREAM_HEARTBEAT: ${DREAM_HEARTBEAT:-600}
+  DREAM_CMD_ENABLED: ${DREAM_CMD_ENABLED:-1}
+  DREAM_CMD_MODE: ${DREAM_CMD_MODE:-allow}
+  DREAM_CMD_TIMEOUT: ${DREAM_CMD_TIMEOUT:-60}
+  DREAM_PROXY: ${DREAM_PROXY:-1}
+  DREAM_PROXY_PORT: ${DREAM_PROXY_PORT:-8899}
+  DREAM_EVIDENCE: ${DREAM_EVIDENCE:-1}
+  DREAM_WEBSEARCH: ${DREAM_WEBSEARCH:-0}
+  DREAM_AUTO_REPORT: ${DREAM_AUTO_REPORT:-0}
+  DREAM_REPORT_TIMEOUT: ${DREAM_REPORT_TIMEOUT:-180}
+  DREAM_MAX_TURNS: ${DREAM_MAX_TURNS:-0}
+  DREAM_COMPACTION_TOKENS: ${DREAM_COMPACTION_TOKENS:-30000}
+  DREAM_DEADLINE: ${DREAM_DEADLINE:-0}
+  DREAM_RUN_TIMEOUT: ${DREAM_RUN_TIMEOUT:-1200}
+  DREAM_SETTLE_TURNS: ${DREAM_SETTLE_TURNS:-8}
+  DREAM_PLANNER_TIMEOUT: ${DREAM_PLANNER_TIMEOUT:-0}
+  DREAM_SETTLE_TIMEOUT: ${DREAM_SETTLE_TIMEOUT:-60}
+  DREAM_STAGNATION_ROUNDS: ${DREAM_STAGNATION_ROUNDS:-0}
+  DREAM_OUT_DIR: /app/out
+  DREAM_WORKDIR: /app/dream-work
+  DREAM_PROXY_CONFDIR: /app/dream-proxy
 
 services:
   db:
@@ -20,75 +54,91 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U dream"]
+      test: ["CMD-SHELL", "pg_isready -U dream -d dream"]
       interval: 3s
       timeout: 3s
       retries: 20
+    restart: unless-stopped
 
-  # Intentionally-vulnerable practice target (authorized lab use only).
-  juice:
-    image: bkimminich/juice-shop:latest
-    # published to the host so you can browse it at http://localhost:3000
-    ports: ["3000:3000"]
-
-  dream:
-    build: ./backend
-    depends_on:
-      db:
-        condition: service_healthy
+  # One-shot initialization; no provider key or manual API token is needed to open UI.
+  bootstrap:
+    <<: *backend
+    entrypoint: ["python", "/app/docker_bootstrap.py"]
     environment:
-      DREAM_PG_DSN: postgresql://dream:dream@db:5432/dream
-      DREAM_MODEL: ${DREAM_MODEL:-anthropic:claude-sonnet-4-5}
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      # DeepSeek (OpenAI-compatible): set DREAM_MODEL=openai:deepseek-chat in .env
-      DREAM_LLM_BASE_URL: ${DREAM_LLM_BASE_URL:-}
-      DREAM_LLM_API_KEY: ${DREAM_LLM_API_KEY:-}
-      DREAM_MAX_OUTPUT_TOKENS: ${DREAM_MAX_OUTPUT_TOKENS:-8192}
-      DREAM_REASONING_EFFORT: ${DREAM_REASONING_EFFORT:-}
-      # Inside this isolated container, run shell commands without per-command prompts.
-      # The guard denylist still applies.
-      DREAM_CMD_MODE: ${DREAM_CMD_MODE:-allow}
-      DREAM_PROXY: ${DREAM_PROXY:-1}
-      DREAM_OUT_DIR: /app/out
-      # Budget model (ScopeWeaver-style: bound by WALL CLOCK + settlement, not step count)
-      DREAM_MAX_TURNS: ${DREAM_MAX_TURNS:-80}
-      DREAM_COMPACTION_TOKENS: ${DREAM_COMPACTION_TOKENS:-30000}
-      DREAM_DEADLINE: ${DREAM_DEADLINE:-1800}
-      DREAM_RUN_TIMEOUT: ${DREAM_RUN_TIMEOUT:-600}
-      DREAM_SETTLE_TURNS: ${DREAM_SETTLE_TURNS:-8}
-      DREAM_PLANNER_TIMEOUT: ${DREAM_PLANNER_TIMEOUT:-120}
-      DREAM_SETTLE_TIMEOUT: ${DREAM_SETTLE_TIMEOUT:-60}
-      DREAM_STAGNATION_ROUNDS: ${DREAM_STAGNATION_ROUNDS:-4}
+      DREAM_API_TOKEN_FILE: /run/dream/api-token
     volumes:
-      # reports/artifacts land on the host for inspection
-      - ./out:/app/out
-      # mount source so code fixes apply without rebuilding the image (dev/debug)
-      - ./backend/dream:/app/dream
-      - ./backend/skills:/app/skills
-      - ./backend/schema.sql:/app/schema.sql
-    working_dir: /app
+      - runtime-config:/run/dream
+    restart: "no"
 
-  # Read-only dashboard API for the frontend (Next.js on the host).
-  # Code lives in backend/api/ and reuses the dream package (same image as `dream`).
-  #   docker compose up -d api    ->  http://localhost:8000/api/tasks
   api:
-    build: ./backend
+    <<: *backend
     depends_on:
       db:
         condition: service_healthy
+      bootstrap:
+        condition: service_completed_successfully
     environment:
-      DREAM_PG_DSN: postgresql://dream:dream@db:5432/dream
-      DREAM_WORKERS: ${DREAM_WORKERS:-3}
+      <<: *agent-environment
       DREAM_API_PORT: 8000
+      DREAM_API_TOKEN: ${DREAM_API_TOKEN:-}
+      DREAM_API_TOKEN_FILE: /run/dream/api-token
     command: ["python", "-m", "api.main"]
-    ports: ["8000:8000"]
+    ports:
+      - "127.0.0.1:${DREAM_API_HOST_PORT:-8000}:8000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
-      # mount source so code changes apply on container restart (no rebuild)
-      - ./backend/dream:/app/dream
-      - ./backend/api:/app/api
-      - ./backend/schema.sql:/app/schema.sql
-    working_dir: /app
+      - runtime-config:/run/dream:ro
+      - ./out:/app/out
+      - ./dream-work:/app/dream-work
+      - ./dream-proxy:/app/dream-proxy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=4)"]
+      interval: 5s
+      timeout: 5s
+      start_period: 30s
+      retries: 24
+    init: true
+    restart: unless-stopped
+
+  web:
+    build: ./frontend
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      DREAM_API_URL: http://api:8000
+      DREAM_API_TOKEN: ${DREAM_API_TOKEN:-}
+      DREAM_API_TOKEN_FILE: /run/dream/api-token
+    ports:
+      - "127.0.0.1:${DREAM_WEB_PORT:-8386}:8386"
+    volumes:
+      - runtime-config:/run/dream:ro
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8386/').then(r => { if (!r.ok) process.exit(1) }).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      start_period: 15s
+      retries: 12
+    init: true
+    restart: unless-stopped
+
+  # Optional CLI: docker compose run --rm dream python -m dream.main --help
+  dream:
+    <<: *backend
+    profiles: ["cli"]
+    depends_on:
+      db:
+        condition: service_healthy
+    environment: *agent-environment
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./out:/app/out
+      - ./dream-work:/app/dream-work
+      - ./dream-proxy:/app/dream-proxy
+    init: true
 
 volumes:
   pgdata: {}
+  runtime-config: {}

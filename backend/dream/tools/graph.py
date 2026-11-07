@@ -14,8 +14,14 @@ from pydantic import StrictInt
 
 from ..llm import get_model
 from ..storage import Store
+from .finding_evidence import TrafficRef, TraceRef, ref_dicts, make_finding_evidence_tools
+from .task_inputs import TodoInput
 
 _ASSET_TYPES = {"root_domain", "subdomain", "ip", "service", "endpoint"}
+
+
+def _context_reader(store, context, local):
+    return getattr(store, context if issubclass(type(store), Store) else local)
 
 _SIDE_SYSTEM = (
     "You answer ONE focused sub-question for a testing worker, concisely and factually. "
@@ -29,7 +35,7 @@ def _trace_tool(store: Store):
                                limit: StrictInt = 20, query: str = "",
                                step_ids: Optional[list[StrictInt]] = None) -> dict:
         try:
-            return await store.get_worker_trace(intent_id, after_id, limit, query, step_ids)
+            return await _context_reader(store, 'context_worker_trace', 'get_worker_trace')(intent_id, after_id, limit, query, step_ids)
         except ValueError as exc:
             return {"error": str(exc)}
 
@@ -63,16 +69,19 @@ def make_planner_tools(
             return f"[rejected] {exc}"
         return f"goal #{goal_id} marked met" if ok else f"goal #{goal_id} was not open"
 
-    async def todo_write(items: list[dict]) -> str:
+    async def todo_write(items: list[TodoInput]) -> str:
         """items: a list of {content, status} where status is pending|in_progress|completed."""
-        await store.write_todos(items)
+        await store.write_todos([item.model_dump() for item in items])
         return f"todolist updated ({len(items)} items)"
 
     async def graph_overview() -> dict:
-        return await store.graph_overview()
+        return await _context_reader(store, 'context_overview', 'graph_overview')()
 
     async def node_detail(node_id: int) -> dict:
-        return await store.node_detail(node_id) or {"error": "not found"}
+        try:
+            return await _context_reader(store, 'context_node', 'node_detail')(node_id) or {"error": "not found"}
+        except ValueError as error:
+            return {'error': str(error)}
 
     async def list_facts(limit: int = 20) -> list:
         return await store.list_facts(limit)
@@ -89,7 +98,7 @@ def make_planner_tools(
 
     async def get_worker_output(intent_id: StrictInt) -> dict:
         try:
-            return await store.get_worker_output(intent_id)
+            return await _context_reader(store, 'context_worker_output', 'get_worker_output')(intent_id)
         except ValueError as exc:
             return {"error": str(exc)}
 
@@ -144,6 +153,9 @@ def make_planner_tools(
         tools.append(StructuredTool.from_function(coroutine=steer_work_tool, name="steer_work",
             description="Send a live correction to a running worker; delivered before its next step."))
 
+    if isinstance(store, Store):
+        from .context import make_context_tools
+        tools += make_context_tools(store)
     return tools
 
 
@@ -171,10 +183,13 @@ def make_worker_graph_tools(store: Store, intent_id: int, worker: str,
         return f"fact #{nid} recorded"
 
     async def report_finding(title: str, detail: str = "", severity: str = "", poc: str = "",
-                            asset_ids: Optional[list[StrictInt]] = None) -> str:
+                            asset_ids: Optional[list[StrictInt]] = None,
+                            traffic_refs: Optional[list[TrafficRef]] = None,
+                            trace_refs: Optional[list[TraceRef]] = None) -> str:
         try:
             nid = await store.report_finding(intent_id, title, detail, severity, poc,
-                                             asset_ids=asset_ids)
+                                             asset_ids=asset_ids, traffic_refs=ref_dicts(traffic_refs),
+                                             trace_refs=ref_dicts(trace_refs))
         except ValueError as exc:
             return f"[rejected] {exc}"
         await store.append_activity(worker, "result", f"FINDING: {title}", detail, node_id=intent_id)
@@ -205,7 +220,10 @@ def make_worker_graph_tools(store: Store, intent_id: int, worker: str,
         return resp.text() if hasattr(resp, "text") else str(resp.content)
 
     async def node_detail(node_id: StrictInt) -> dict:
-        return await store.node_detail(node_id) or {"error": "not found in this task"}
+        try:
+            return await _context_reader(store, 'context_node', 'node_detail')(node_id) or {"error": "not found in this task"}
+        except ValueError as error:
+            return {'error': str(error)}
 
     async def list_findings(limit: int = 20) -> list:
         return await store.list_findings(max(1, min(limit, 100)))
@@ -224,7 +242,9 @@ def make_worker_graph_tools(store: Store, intent_id: int, worker: str,
         StructuredTool.from_function(coroutine=report_finding, name="report_finding",
             description="Report a confirmed, reproduced issue with evidence/PoC. Pass asset_ids for only "
                         "the affected assets, from your intent's asset_ids or insert_asset's returned ID. "
-                        "Omitted/null or [] creates no asset anchors; IDs must already belong to this task."),
+                        "Omitted/null or [] creates no asset anchors; IDs must already belong to this task. "
+                        "Optionally bind inspected traffic_refs/trace_refs in reproduction order; see bind_finding_evidence. "
+                        "Traffic is optional; do not guess IDs or repeat probes just for capture."),
         StructuredTool.from_function(coroutine=search_worker_traces, name="search_worker_traces",
             description="Search other workers' stored observations in THIS task before repeating work. "
                         "Use returned node_id and id with get_worker_trace for full stored details."),
@@ -244,4 +264,7 @@ def make_worker_graph_tools(store: Store, intent_id: int, worker: str,
         StructuredTool.from_function(coroutine=ask_side_question, name="ask_side_question",
             description="Ask a focused sub-question answered in a separate context budget."),
     ]
-    return graph_tools
+    if isinstance(store, Store):
+        from .context import make_context_tools
+        graph_tools += make_context_tools(store)
+    return graph_tools + make_finding_evidence_tools(store, writable=True)

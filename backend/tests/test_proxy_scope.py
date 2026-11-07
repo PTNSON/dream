@@ -1,7 +1,6 @@
 """Real mitmproxy against disposable loopback servers only; no target/provider calls."""
 import asyncio
 import importlib.util
-import socket
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -49,13 +48,12 @@ class ProxyScopeTests(unittest.IsolatedAsyncioTestCase):
         self.allowed = await asyncio.start_server(allowed, "127.0.0.1", 0)
         self.addAsyncCleanup(self.close_server, self.allowed)
         self.allowed_port = self.allowed.sockets[0].getsockname()[1]
-        with socket.socket() as reserved:
-            reserved.bind(("127.0.0.1", 0))
-            port = reserved.getsockname()[1]
-        self.proxy_url = f"http://127.0.0.1:{port}"
         self.addAsyncCleanup(proxy.stop_proxy)
-        await proxy.start_proxy(self.store, port, self.tmp.name,
+        settings = await proxy.start_proxy(self.store, 0, self.tmp.name,
                                 ScopePolicy((ScopeRule.parse("url", f"http://127.0.0.1:{self.allowed_port}"),)))
+        self.proxy_url = settings['_URL']
+        port = int(self.proxy_url.rsplit(':', 1)[1])
+        self.assertGreater(port, 0)
         for _ in range(100):
             if proxy._task.done():
                 await proxy._task

@@ -9,21 +9,24 @@ the storage package is split across many files, one per concern.
 from __future__ import annotations
 
 from .assets import AssetMixin
+from .agent_logs import AgentLogMixin
 from .base import StoreBase
 from .coldgraph import ColdGraphMixin
 from .constraints import ConstraintMixin
 from .db import create_pool
 from .evidence import EvidenceMixin
 from .exploration import ExplorationMixin
+from .finding_evidence import FindingEvidenceMixin
 from .report import ReportMixin
 from .retest import RetestMixin
 from .skills import SkillUsageMixin
 from .traces import TraceMixin
+from .sources import SourceContextMixin
 
 
-class Store(ExplorationMixin, AssetMixin, ConstraintMixin,
-            EvidenceMixin, RetestMixin, ReportMixin, ColdGraphMixin,
-            SkillUsageMixin, TraceMixin, StoreBase):
+class Store(SourceContextMixin, ExplorationMixin, AssetMixin, ConstraintMixin,
+            EvidenceMixin, FindingEvidenceMixin, RetestMixin, ReportMixin, ColdGraphMixin,
+            SkillUsageMixin, TraceMixin, AgentLogMixin, StoreBase):
     """Facade combining every storage concern. Scoped to one exploration (task)."""
 
 

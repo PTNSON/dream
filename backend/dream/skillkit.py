@@ -68,8 +68,8 @@ def get_registry(skills_dir: str) -> list[Skill]:
     return _cache[skills_dir]
 
 
-# Which skills each agent sees, as a code constant (mirrors ScopeWeaver's
-# builtinSkillVisibility). No DB table / UI — edit here to change bindings.
+# Initial defaults only (mirrors ScopeWeaver's builtinSkillVisibility).
+# Registry assignments take effect at invocation time; seeding preserves edits.
 DEFAULT_SKILL_VISIBILITY: dict[str, list[str]] = {
     "worker": ["api-recon"],
 }

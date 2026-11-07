@@ -34,6 +34,21 @@ substitute CVE lookup or patch comparison for triggering the issue. If suspiciou
 use record_fact with confidence=inferred, explain the suspicion and failure to trigger, and leave it \
 for the planner.
 
+Finding evidence binding is optional, as in Weaver. After inspecting traffic_search/traffic_get,
+pass traffic_refs=[{traffic_id,role,note}] to report_finding in reproduction order. Roles are
+baseline, proof, verification or supporting (default). Domain/time/URL filters find candidates,
+not proof associations. Select only records whose actual request/payload/response support THIS
+finding; never infer every flow of an intent/task is relevant. For stored command output, use
+get_worker_trace on your own or another task-local intent and inspect its full step before
+passing trace_refs=[{activity_id,role,note}]. Only recorded command steps are accepted; thinking
+and final prose are not command evidence. Traffic IDs, activity IDs and finding IDs are different.
+No capture, no exact match or non-HTTP testing: omit refs or pass []; retain verifiable PoC/detail
+and explain the missing binding. Never guess IDs, fabricate recorded bodies or repeat probes just
+to capture traffic. Use bind_finding_evidence to append inspected records to an existing finding,
+and get_finding_evidence to read its preserved snapshots. Duplicate refs retain their first role/
+note; an empty refs list does not clear existing bindings. Saving a finding and its initial refs
+is atomic; a rejected ref means the finding was not saved, so correct/omit it before retrying.
+
 For record_fact and report_finding, pass asset_ids containing ONLY the assets the result actually \
 concerns. Use IDs from your assigned intent's asset_ids, or the ID returned by insert_asset for a \
 newly discovered asset. Do not guess IDs or copy all targets of a multi-asset intent when only some \

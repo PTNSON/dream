@@ -17,6 +17,7 @@ from langchain_core.tools import StructuredTool
 
 from ..config import CONFIG
 from ..execution import require_actions
+from ..recovery import verify_owner
 from ..proxy import proxy_httpx
 from ..scope import origin
 from ._spill import spill
@@ -57,6 +58,7 @@ def make_web_tools(store, intent_id: Optional[int], workdir: str) -> list:
                         return {"blocked": True, "reason": why, "url": str(req.url)}
                     if origin(f"{req.url.scheme}://{req.headers['host']}") != origin(str(req.url)):
                         return {"blocked": True, "reason": "Host header must match the request URL authority."}
+                    await verify_owner()
                     require_actions()  # Recheck after scope lookup / client setup.
                     resp = await client.send(req, follow_redirects=False)
                     # Persist EVERY response, including a redirect whose destination is blocked.

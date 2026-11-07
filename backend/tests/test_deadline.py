@@ -38,6 +38,7 @@ def fake_store():
     store.graph_overview = AsyncMock(return_value={
         "counts": {}, "findings_total": 0, "frontier_open": 0, "running_intents": []})
     store.has_open_goal = AsyncMock(return_value=True)
+    store.complete_if_goals_met = AsyncMock(return_value=False)
     store.has_active_intent = AsyncMock(return_value=False)
     store.bump_round = AsyncMock(return_value=1)
     store.cold_maintain = AsyncMock(return_value={})
@@ -47,10 +48,41 @@ def fake_store():
     store.facts_yielded = AsyncMock(return_value=[])
     store.claim_next = AsyncMock(return_value=None)
     store.record_fact = AsyncMock(return_value=100)
+    store.start_agent_session = AsyncMock(return_value=1)
+    store.append_agent_event = AsyncMock(return_value=1)
+    store.finish_agent_session = AsyncMock()
     return store
 
 
 class DeadlineTests(unittest.IsolatedAsyncioTestCase):
+    async def test_unlimited_planner_can_run_until_explicit_cancel(self):
+        engine = self.engine()
+        started, cancelled = asyncio.Event(), asyncio.Event()
+        async def hang():
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+        engine._run_round = hang
+        with patch.object(engine_module, 'CONFIG', self.config(planner_timeout_seconds=0)):
+            task = asyncio.create_task(engine._plan_once())
+            await asyncio.wait_for(started.wait(), 1)
+            self.assertFalse(task.done())
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await asyncio.wait_for(task, 1)
+        self.assertTrue(cancelled.is_set())
+
+    async def test_unlimited_planner_still_obeys_task_deadline(self):
+        engine = self.engine()
+        engine._control.deadline = monotonic() + 0.05
+        async def hang():
+            await asyncio.Event().wait()
+        engine._run_round = hang
+        with patch.object(engine_module, 'CONFIG', self.config(planner_timeout_seconds=0)):
+            await asyncio.wait_for(engine._plan_once(), 1)
+
     def engine(self):
         return engine_module.Engine(fake_store(), "objective", lambda *_: [], workers=1)
 
@@ -152,7 +184,9 @@ class DeadlineTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(settling.wait(), 1)
             engine.kill_work(10, "cancel this direction")
             await asyncio.wait_for(task, 1)
-            await engine._run_intent("worker", {"id": 11, "payload": {}})
+            # This assertion checks worker reuse, not a 30ms deadline on a busy CI
+            # host. Keep the first intent's short cutoff to enter settlement.
+            await engine._run_intent("worker", {"id": 11, "payload": {}, "run_remaining_seconds": 5.0})
         self.assertTrue(cancelled.is_set())
         states = [c.args[2] for c in engine.store.cas_intent_state.await_args_list]
         self.assertEqual(states, ["stopped", "done"])
@@ -303,11 +337,11 @@ class DeadlineTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(cli._decompose(store, "test existing scope", ""), 1)
         store.add_goal.assert_awaited_once_with("test existing scope")
 
-    async def test_retester_timeout_never_infers_fixed_or_creates_a_verdict(self):
+    async def test_retester_timeout_records_an_inconclusive_interruption(self):
         engine = self.engine()
         engine.store.get_finding = AsyncMock(return_value={"state": "confirmed", "payload": {"title": "old issue"}})
         engine.store.list_retests = AsyncMock(return_value=[])
-        engine.store.add_retest = AsyncMock()
+        engine.store.finalize_retest = AsyncMock()
         cancelled = asyncio.Event()
 
         async def hang(*args, **kwargs):
@@ -320,7 +354,8 @@ class DeadlineTests(unittest.IsolatedAsyncioTestCase):
                 engine_module.agents, "build_retester_agent", return_value=Mock(ainvoke=AsyncMock(side_effect=hang))):
             self.assertEqual(await asyncio.wait_for(engine.retest(10), 1), [])
         self.assertTrue(cancelled.is_set())
-        engine.store.add_retest.assert_not_awaited()
+        engine.store.finalize_retest.assert_awaited_once()
+        self.assertIn('limit', engine.store.finalize_retest.await_args.args[2])
 
     async def test_real_langgraph_wrapup_cannot_run_network_shell_or_domain_tools(self):
         engine = self.engine()

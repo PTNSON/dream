@@ -5,6 +5,7 @@ Renders findings + assets + summary.
 from __future__ import annotations
 
 import json
+import re
 
 
 def render_json(data: dict) -> str:
@@ -60,6 +61,14 @@ def render_markdown(data: dict) -> str:
             has_report = isinstance(synthesized, str) and bool(synthesized.strip())
             if has_report:
                 out.append("")
+                if f.get('report_status') == 'stale':
+                    out.append("> **Report needs regeneration:** bound evidence changed after this report "
+                               "was written. The text below is preserved historical content.")
+                    out.append("")
+                elif f.get('report_status') == 'unversioned':
+                    out.append("> **Report evidence version unknown:** this report has not been verified "
+                               "against the current bound evidence. Regenerate it before treating it as current.")
+                    out.append("")
                 out.append(synthesized)
             if not has_report and f.get("detail"):
                 out.append("")
@@ -71,9 +80,21 @@ def render_markdown(data: dict) -> str:
                 out.append("```")
                 out.append(str(f["poc"]))
                 out.append("```")
+            if f.get('bound_evidence'):
+                out.extend(['', '**Explicitly bound evidence (declared order):**'])
+                for binding in f['bound_evidence']:
+                    out.append(f"- Binding #{binding['id']}: {binding['role']}, "
+                               f"{binding['source_kind']} #{binding['source_id']}")
+                    if binding.get('note'):
+                        out.append(binding['note'])
+                    excerpt = json.dumps(binding['content'], ensure_ascii=False, indent=2, default=str)
+                    if len(excerpt) > 6000:
+                        excerpt = excerpt[:6000] + '\n[excerpt truncated; full stored snapshot is in JSON export]'
+                    fence = '`' * max(3, 1 + max((len(m) for m in re.findall(r'`+', excerpt)), default=0))
+                    out.extend(['', fence + 'text', excerpt, fence, ''])
             if f.get("evidence"):
                 out.append("")
-                out.append("**Evidence:**")
+                out.append("**Directly recorded traffic (not explicit proof bindings):**")
                 for e in f["evidence"]:
                     out.append(f"  - `{e.get('method','')} {e.get('url','')}` "
                                f"→ {e.get('status','')}")
@@ -81,7 +102,14 @@ def render_markdown(data: dict) -> str:
                 out.append("")
                 out.append("**Retests:**")
                 for r in f["retests"]:
-                    out.append(f"  - {r['conclusion']} — {r.get('detail','')}")
+                    pending = ' (pending finalization)' if r.get('finalized') is False else ''
+                    out.append(f"  - {r['conclusion']}{pending} — {r.get('detail','')}")
+                    checks = r.get('verification') or {}
+                    refs = [f"{name} event #{checks[key]}" for name, key in
+                            (('test', 'test_event_id'), ('control', 'control_event_id'), ('auth', 'auth_event_id'))
+                            if checks.get(key) is not None]
+                    if r.get('session_id') is not None:
+                        out.append(f"    Session #{r['session_id']}" + (': ' + ', '.join(refs) if refs else ''))
             out.append("")
     else:
         out.append("_No findings reported._")
