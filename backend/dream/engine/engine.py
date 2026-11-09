@@ -492,8 +492,6 @@ class Engine:
     async def _run_round(self) -> None:
         if (await self.store.status()) != "open":
             return
-        if await self._complete_goals():
-            return
         if not await self.store.has_open_goal():  # goalless: finish by frontier exhaustion
             self._triggers.clear()
             if not await self.store.has_active_intent():
@@ -551,7 +549,13 @@ class Engine:
         except GraphRecursionError:
             log.warning("[planner] round %d hit step budget", self._round)
 
-        await self._complete_goals()
+        # Restored v2 semantics: finish ONLY when every goal is met AND the frontier is drained
+        # (no open/running intents). Never cancel queued/running work the moment a goal is proven
+        # — that premature cutoff (v3's _complete_goals/_stop_execution) discarded most of the
+        # exploration and is what made v3 stop early with fewer findings.
+        if not await self.store.has_open_goal() and not await self.store.has_active_intent():
+            await self.store.set_status("achieved")
+            log.info("task %s complete (all goals met)", self.store.exp_id)
 
     async def _worker_loop(self, name: str) -> None:
         while not self._stop.is_set():
