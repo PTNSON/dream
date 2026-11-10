@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_
 
 from . import prompts, skillkit
 from .config import CONFIG
+from .prompts.planner import COMPLETION_RULE, LEGACY_COMPLETION_RULE
 
 KEY = r'^[a-z][a-z0-9_-]{0,63}$'
 BUILTINS = {key: getattr(prompts, key.upper() + '_SYSTEM')
@@ -114,8 +115,13 @@ class Registry:
         self.pool = pool
 
     async def seed(self):
-        # Lock seeding across processes; insert defaults only, never overwrite edits.
+        # Upgrade the known incorrect rule without replacing custom prompt text.
+        # Run before the seed fast path so existing installations also receive it.
+        # All changes append a revision; existing prompt history remains intact.
         async with self.pool.acquire() as con:
+            await self._upgrade_planner_completion(con)
+            from .browser_runtime import seed_browser
+            await seed_browser(con)
             if await con.fetchval("SELECT EXISTS(SELECT 1 FROM registry_seed_flags WHERE key='agents-v1') AND EXISTS(SELECT 1 FROM registry_agents WHERE key='mainagent')"):
                 return
             async with con.transaction():
@@ -140,6 +146,25 @@ class Registry:
                     "SELECT 'reporter','finding.created','Document the assigned finding using recorded evidence.',false "
                     "WHERE NOT EXISTS(SELECT 1 FROM registry_triggers WHERE agent_key='reporter')")
                 await con.execute("INSERT INTO registry_seed_flags VALUES('agents-v1')")
+            await seed_browser(con)
+
+    async def _upgrade_planner_completion(self, con):
+        body = await con.fetchval(
+            "SELECT body FROM registry_prompts WHERE agent_key='planner' ORDER BY revision DESC LIMIT 1")
+        if not body or LEGACY_COMPLETION_RULE not in body:
+            return
+        async with con.transaction():
+            # Share save_prompt's agent-row lock to serialize concurrent edits and starts.
+            if not await con.fetchval(
+                    "SELECT key FROM registry_agents WHERE key='planner' AND builtin AND role='planner' FOR UPDATE"):
+                return
+            current = await con.fetchrow(
+                "SELECT revision,body FROM registry_prompts WHERE agent_key='planner' ORDER BY revision DESC LIMIT 1")
+            if not current or LEGACY_COMPLETION_RULE not in current['body']:
+                return
+            await con.execute(
+                "INSERT INTO registry_prompts VALUES('planner',$1,$2,now())",
+                current['revision'] + 1, current['body'].replace(LEGACY_COMPLETION_RULE, COMPLETION_RULE))
 
     async def agents(self):
         async with self.pool.acquire() as con:

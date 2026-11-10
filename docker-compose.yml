@@ -1,6 +1,7 @@
-# Start the complete app: docker compose up -d --build
+# Start: docker compose up -d --wait. Build/update: bash runfrontend.sh --build.
 # UI: http://localhost:8386. Configure a provider key in .env before running agents.
 # Targets (including Juice Shop) are managed separately; none are started here.
+name: dream
 
 x-backend: &backend
   build: ./backend
@@ -43,6 +44,7 @@ x-agent-environment: &agent-environment
   DREAM_OUT_DIR: /app/out
   DREAM_WORKDIR: /app/dream-work
   DREAM_PROXY_CONFDIR: /app/dream-proxy
+  DREAM_BROWSER: ${DREAM_BROWSER:-1}
 
 services:
   db:
@@ -99,6 +101,8 @@ services:
       start_period: 30s
       retries: 24
     init: true
+    # TaskManager allows 12s for child cleanup; Docker must not kill it after 10s.
+    stop_grace_period: 45s
     restart: unless-stopped
 
   web:
@@ -137,6 +141,47 @@ services:
       - ./out:/app/out
       - ./dream-work:/app/dream-work
       - ./dream-proxy:/app/dream-proxy
+    init: true
+
+  # Separate PostgreSQL also isolates advisory scheduler locks from the real app.
+  verify-db:
+    image: postgres:16-alpine
+    profiles: ["verify"]
+    environment:
+      POSTGRES_USER: dream_verify
+      POSTGRES_PASSWORD: local-verification-only
+      POSTGRES_DB: dream_verify
+    tmpfs:
+      - /var/lib/postgresql/data:size=268435456,mode=0700
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dream_verify -d dream_verify"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+    restart: "no"
+
+  # Explicit, provider-free verification; tests also use temporary schemas/workdirs.
+  verify:
+    <<: *backend
+    profiles: ["verify"]
+    depends_on:
+      verify-db:
+        condition: service_healthy
+    entrypoint: ["python", "/app/tests/verify_docker.py"]
+    environment:
+      DREAM_TEST_PG_DSN: postgresql://dream_verify:local-verification-only@verify-db:5432/dream_verify
+      DREAM_MODEL: invalid:no-provider
+      DREAM_PROXY: "0"
+      DREAM_AUTO_REPORT: "0"
+      DREAM_BROWSER: "0"
+      DREAM_SMOKE_ACTIVE_SECONDS: ${DREAM_SMOKE_ACTIVE_SECONDS:-330}
+      DREAM_VERIFICATION_OUT: /verification
+      DREAM_TEST_LAUNCHER: /app/runfrontend.sh
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - ./backend/tests:/app/tests:ro
+      - ./runfrontend.sh:/app/runfrontend.sh:ro
+      - ./out/verification:/verification
     init: true
 
 volumes:

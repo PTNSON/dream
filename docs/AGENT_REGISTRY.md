@@ -49,6 +49,14 @@ Invoke-RestMethod -Method Post -Uri http://localhost:8000/api/agents -Headers $h
 
 ## API cho UI
 
+Planner completion rule upgrade: startup appends a prompt revision when the current
+built-in Planner prompt contains the old sentence claiming that active intents drain
+before completion. Only that sentence is replaced; custom text and previous revisions
+are preserved. Repeated/concurrent starts do not add duplicate revisions. Prompts
+without that sentence are left intact. The engine still completes proven objectives
+without waiting for ordinary queued/running intents; this upgrade changes guidance,
+not task state, checkpoints, budgets, or the acceptance checks in `prove_goal`.
+
 | Endpoint | Chức năng |
 | --- | --- |
 | GET/POST `/api/agents`; GET/DELETE `/api/agents/{key}` | Liệt kê/tạo/chi tiết/xóa custom agent |
@@ -98,8 +106,9 @@ tối thiểu, không toàn bộ provider secrets. Không đặt secret trong co
 {"key":"local-tools","name":"Local MCP","transport":"http","url":"http://mcp-server:8000/mcp","header_refs":{"Authorization":"MCP_AUTH_HEADER"},"timeout_seconds":30}
 ```
 
-Backend phải truy cập được server và có runtime/command cần thiết. Không tự cài
-Node/Playwright/browser. Server MCP do admin tin cậy có network/filesystem riêng;
+Backend phải truy cập được server và có runtime/command cần thiết. Docker đã đóng
+gói Node, Chromium, Playwright MCP/CLI; xem [browser runtime](BROWSER_RUNTIME.md).
+Server MCP do admin tin cậy có network/filesystem riêng;
 ScopePolicy của HTTP tool không phải firewall cho MCP hoặc shell. Tên tool prefix
 theo server; tên dài có hash suffix để nằm trong 64 ký tự. Mỗi invocation mở/đóng
 session riêng; lỗi MCP làm run báo lỗi, không âm thầm bỏ tool. Hiện trả JSON results,
@@ -149,7 +158,8 @@ không có gate yêu cầu ack. Chưa có retry policy/dead-letter UI/exactly-on
 
 ## Còn lại
 
-Chưa UI quản lý, MainAgent/Auto/Pentest chuyên biệt, task lifecycle API, task model
+UI quản lý LLM/Agent/MCP/Skill/Tool đã có; xem [System UI](SYSTEM_UI_2026-11-10.md).
+Các phần còn lại gồm MainAgent/Auto/Pentest chuyên biệt, task model
 chain/quota failover/usage ledger, code editor cho custom tools, deferred MCP,
 browser image workflow, trigger merge policies hay multi-user auth. Token hiện là
 quyền admin local. Coverage giữ nguyên. Test dùng PG riêng, scripted model, MCP SDK

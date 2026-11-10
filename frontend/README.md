@@ -49,7 +49,15 @@ IDs remain strings. Goal progress and inventory are distinct from task coverage.
 
 The page refreshes every 30 seconds while visible, plus a manual refresh control.
 Loading, empty, offline and stale states are explicit. The product has no mock fallback.
-Dashboard and Tasks are available in the working shell; the other modules are not connected yet.
+Dashboard, Tasks and the five System modules are available in the working shell.
+
+## System
+
+Open `/system/llm`, `/system/agents`, `/system/mcp`, `/system/skills` or
+`/system/tools`. The authenticated same-origin registry bridge keeps the API token
+server-side. Configuration, prompt revisions, assignments and MCP discovery use
+real backend APIs. Installed skill files and built-in tool schemas are read-only.
+See [System UI and verification](../docs/SYSTEM_UI_2026-11-10.md).
 
 ## Checks
 

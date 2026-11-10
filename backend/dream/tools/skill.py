@@ -7,6 +7,7 @@ agent sees exactly the skills bound to it — api-recon for the worker by defaul
 """
 from __future__ import annotations
 
+from pathlib import Path
 from langchain_core.tools import StructuredTool
 
 from ..config import CONFIG
@@ -20,14 +21,24 @@ def make_skill_tools(store, agent_key: str, skill_names: list[str]) -> list:
         return []
     index = {s.name: s for s in visible}
 
-    async def skill(name: str = "") -> dict:
-        """List available skills (no name) or load one (its instructions + script directory)."""
+    async def skill(name: str = "", reference: str = "") -> dict:
+        """List skills, load instructions, or read a relative Markdown reference in that skill."""
         if not name:
             return {"available": [{"name": s.name, "description": s.description} for s in visible]}
         s = index.get(name)
         if s is None:
             return {"error": f"skill '{name}' is not available to you",
                     "available": [x.name for x in visible]}
+        root = Path(s.directory).resolve()
+        if reference:
+            path = (root / reference).resolve()
+            if Path(reference).is_absolute() or root not in path.parents or path.suffix.lower() != '.md':
+                return {'error': 'reference must be a relative Markdown file inside the assigned skill'}
+            if not path.is_file():
+                return {'error': 'skill reference not found'}
+            if path.stat().st_size > 200000:
+                return {'error': 'skill reference exceeds 200KB'}
+            return {'name': name, 'reference': reference, 'content': path.read_text(encoding='utf-8')}
         if store is not None:
             try:
                 await store.log_skill_usage(agent_key, name)
@@ -37,13 +48,15 @@ def make_skill_tools(store, agent_key: str, skill_names: list[str]) -> list:
             "name": s.name,
             "directory": s.directory,
             "instructions": s.body,
+            "references": sorted(str(p.relative_to(root)).replace('\\', '/') for p in root.rglob('*.md') if p.name != 'SKILL.md'),
             "note": (f"Run bundled scripts with run_command, e.g. "
-                     f'python "{s.directory}/scripts/<script>.py" --help'),
+                     f'python "{s.directory}/scripts/<script>.py" --help. '
+                     'Read supporting documents with skill(name, reference="references/<file>.md").'),
         }
 
     return [
         StructuredTool.from_function(
             coroutine=skill, name="skill",
             description="List the skills available to you, or load one by name to get its "
-                        "step-by-step instructions and its bundled script directory."),
+                        "instructions, or read a relative Markdown reference with name + reference."),
     ]

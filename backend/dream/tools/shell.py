@@ -39,6 +39,11 @@ def make_shell_tools(store, intent_id: Optional[int], workdir: str) -> list:
         # traffic is captured as evidence (empty when the proxy is off).
         pe = proxy_env()
         env = {**os.environ, **pe} if pe else None
+        if CONFIG.browser_enabled and store is not None and intent_id is not None:
+            from ..browser_runtime import BrowserRun
+            browser = BrowserRun(store, intent_id, workdir)
+            browser.prepare()
+            env = {**os.environ, **(env or {}), **browser.environment(cli=True)}
         try:
             await verify_owner()
             require_actions()  # Approval may have waited until after the budget expired.

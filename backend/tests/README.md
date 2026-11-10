@@ -1,4 +1,17 @@
-# Exploration graph and Reporter regression tests
+# Backend regression tests
+
+These files are development checks, not application services. Keep them in the
+repository: they protect task admission/control, recovery/checkpoints, scope,
+evidence, registry/MCP and UI-facing API contracts when the core changes.
+They do not run when the API/UI starts and are excluded from the production
+Docker build context. The fixture programs are used by subprocess/MCP/lifecycle
+tests; removing them independently breaks those checks. The access-control lab is
+an optional manual smoke fixture, never a default Compose service.
+
+Frontend tests are in `frontend/tests/` and cover the task bridge, lifecycle state,
+graph pagination/projection/layout and asset coverage. They are also excluded
+from the frontend Docker build context. Generated test reports/caches are ignored
+by Git; test source remains versioned.
 
 `test_overview.py` validates the read-only global dashboard on isolated PostgreSQL:
 conversation exclusion, confirmed/unrated finding counts, task execution states,
@@ -159,3 +172,29 @@ docker run -d --name dream-graph-test -p 127.0.0.1:55439:5432 \
 
 Stop/remove only this test container when finished. Do not run `compose down -v`
 against the application's database.
+
+## Repeatable Docker lifecycle verification
+
+From the repository root, run `bash runfrontend.sh --verify` (or
+`runfrontend.bat --verify` on Windows). The `verify` Compose profile starts its own
+PostgreSQL service with disposable tmpfs storage; no provider keys or real targets
+are used. A separate database is required because scheduler advisory locks are
+database-wide, even when test tables use separate schemas.
+
+The suite covers launcher start/update/stop behavior, database/scheduler health,
+real managed-process Pause/Resume, and a scripted LangGraph Task over HTTP. By
+default the HTTP Task stays active for 330 seconds, then pauses, survives an API
+restart without automatic resumption, resumes from its checkpoint and completes.
+It checks model/tool event persistence, synthetic token usage, artifacts, and an
+intentional model-error recording. Set `DREAM_SMOKE_ACTIVE_SECONDS=0` for a quick
+run; this only changes fixture duration, not production budgets.
+
+Results, replay JSONL and API logs are written to `out/verification/` (ignored by
+Git). The launcher cleans up only the test database container. Regression source
+remains outside the production image and is mounted read-only for this command.
+
+`--verify-browser` runs Chromium against a local SPA using the actual MCP and CLI.
+It checks Worker binding/recordings, concurrent context isolation, SPA actions,
+proxy scope/traffic, cookie/storage restoration after cancellation, and daemon
+cleanup. It uses the same private test database, with no provider calls. See
+[browser runtime](../../docs/BROWSER_RUNTIME.md).

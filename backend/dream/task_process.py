@@ -17,7 +17,7 @@ log = logging.getLogger('dream.task_process')
 _CONTROL_QUERY_TIMEOUT = 3
 
 
-async def _watch_control(connection, task_id, token, execution, hard_stop, grace_seconds):
+async def _watch_control(connection, task_id, token, execution, hard_stop, grace_seconds, *, on_interrupt=None):
     while True:
         # The admission-lock connection is already reserved for this run. Borrowing
         # from the tool/checkpoint pool here can falsely cancel a healthy task when
@@ -25,8 +25,13 @@ async def _watch_control(connection, task_id, token, execution, hard_stop, grace
         async with asyncio.timeout(_CONTROL_QUERY_TIMEOUT):
             command = await connection.fetchrow('SELECT token,state,control_action FROM task_executions WHERE exploration_id=$1', task_id)
         if not command or command['token'] != token or command['state'] != 'running' or command['control_action']:
+            action = command['control_action'] if command and command['token'] == token else None
+            reason = (f'Task {action} requested by user.' if action in ('pause', 'stop')
+                      else 'Managed task admission was revoked; no further work is allowed.')
+            if on_interrupt is not None:
+                on_interrupt(reason)
             if not execution.cancelling():
-                execution.cancel()
+                execution.cancel(reason)
             # A process surviving API restart can drain/stop itself, without a
             # stored PID or a new scheduler holding an OS process handle.
             await asyncio.sleep(grace_seconds)
@@ -63,7 +68,11 @@ async def run_admitted(pool, task_id, token, *, execute=None, hard_stop=None, gr
             state, error = 'interrupted', 'Managed task was interrupted; explicitly Start to resume.'
             execution = asyncio.create_task(execute(Store(pool, task_id), row['goal'], row['description'] or '', workers=row['workers'],
                               resume=row['mode'] == 'resume', admission_token=token))
-            watcher = asyncio.create_task(_watch_control(lock, task_id, token, execution, hard_stop, grace_seconds))
+            def controlled(reason):
+                nonlocal interruption_reason
+                interruption_reason = reason
+            watcher = asyncio.create_task(_watch_control(lock, task_id, token, execution, hard_stop, grace_seconds,
+                                                        on_interrupt=controlled))
             def watch_done(watch):
                 nonlocal interruption_reason
                 if not watch.cancelled() and watch.exception() is not None:

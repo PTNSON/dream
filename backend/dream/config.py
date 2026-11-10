@@ -105,6 +105,8 @@ class Config:
     proxy_enabled: bool = os.environ.get("DREAM_PROXY", "1") not in ("0", "false", "")
     proxy_port: int = int(os.environ.get("DREAM_PROXY_PORT", "8899"))
     proxy_confdir: str = os.environ.get("DREAM_PROXY_CONFDIR", "./dream-proxy")
+    # Docker ships the browser runtime. Native hosts opt in after installing it.
+    browser_enabled: bool = os.environ.get('DREAM_BROWSER', '0').lower() in ('1', 'true', 'yes')
 
     def __post_init__(self):
         if not 1 <= self.max_tasks <= 32:

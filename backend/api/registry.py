@@ -1,4 +1,4 @@
-"""Authenticated management and custom-agent conversation API for the future UI."""
+"""Authenticated System management and custom-agent conversation API."""
 from __future__ import annotations
 
 import asyncio
@@ -162,6 +162,97 @@ async def skills():
     from dream.skillkit import get_registry
     from dream.config import CONFIG
     return [{'name': s.name, 'description': s.description} for s in get_registry(CONFIG.skills_dir)]
+
+
+def _installed_skill(name):
+    from dream.skillkit import get_registry
+    from dream.config import CONFIG
+    skill = next((s for s in get_registry(CONFIG.skills_dir) if s.name == name), None)
+    if skill is None:
+        raise HTTPException(404, 'Installed skill not found')
+    return skill
+
+
+def _skill_files(skill):
+    from pathlib import Path
+    root = Path(skill.directory).resolve()
+    excluded = {'node_modules', '__pycache__', '.git', '.venv'}
+    files = []
+    # Walk top-down so bundled dependencies are not traversed at all.
+    for directory, dirs, names in os.walk(root, followlinks=False):
+        dirs[:] = sorted(d for d in dirs if d not in excluded and not d.startswith('.')
+                         and not (Path(directory) / d).is_symlink())
+        for name in sorted(names):
+            path = Path(directory) / name
+            if name.startswith('.') or path.is_symlink() or not path.is_file():
+                continue
+            files.append({'path': path.relative_to(root).as_posix(), 'size': path.stat().st_size})
+            if len(files) >= 1000:
+                return files
+    return files
+
+
+@router.get('/skills/{name}')
+async def skill_detail(name: str):
+    skill = _installed_skill(name)
+    return {'name': skill.name, 'description': skill.description, 'files': _skill_files(skill)}
+
+
+@router.get('/skills/{name}/file')
+async def skill_file(name: str, path: str = 'SKILL.md'):
+    from pathlib import Path
+    skill = _installed_skill(name)
+    root = Path(skill.directory).resolve()
+    file = (root / path).resolve()
+    installed = {entry['path'] for entry in _skill_files(skill)}
+    if Path(path).is_absolute() or root not in file.parents or path not in installed:
+        raise HTTPException(400, 'Choose a file inside this installed skill')
+    if file.stat().st_size > 200000:
+        raise HTTPException(413, 'This file is too large to preview (200 KB maximum)')
+    try:
+        content = file.read_text(encoding='utf-8')
+    except UnicodeDecodeError:
+        raise HTTPException(415, 'Only text files can be previewed') from None
+    return {'path': path, 'content': content}
+
+
+@router.get('/system/catalog')
+async def system_catalog(request: Request):
+    """Configuration for the System UI, with names/presence of credentials only."""
+    from dream.config import CONFIG
+    from dream.skillkit import get_registry
+    from urllib.parse import urlsplit, urlunsplit
+
+    def credential(model, reference):
+        fallback = {'openai': 'OPENAI_API_KEY', 'anthropic': 'ANTHROPIC_API_KEY',
+                    'google_genai': 'GOOGLE_API_KEY'}.get(model.split(':')[0], '')
+        key = reference or fallback
+        return bool(key and os.environ.get(key))
+
+    async with request.app.state.pool.acquire() as con:
+        agents = [dict(r) for r in await con.fetch('SELECT * FROM registry_agents ORDER BY builtin DESC,key')]
+        for table, column, target in [('registry_agent_tools','tool_name','tools'),
+                                      ('registry_agent_skills','skill_name','skills'),
+                                      ('registry_agent_mcp','server_key','mcp_keys')]:
+            rows = await con.fetch(f'SELECT agent_key,{column} AS value FROM {table} ORDER BY {column}')
+            for agent in agents:
+                agent[target] = [r['value'] for r in rows if r['agent_key'] == agent['key']]
+        profiles = [dict(r) for r in await con.fetch('SELECT * FROM registry_profiles ORDER BY key')]
+        tools = [dict(r) for r in await con.fetch('SELECT * FROM registry_tools ORDER BY name')]
+        servers = [dict(r) for r in await con.fetch('SELECT * FROM registry_mcp ORDER BY key')]
+    for profile in profiles:
+        profile['credential_configured'] = credential(profile['model'], profile['api_key_env'])
+    url = urlsplit(CONFIG.llm_base_url)
+    clean_url = urlunsplit((url.scheme, url.netloc.split('@')[-1], url.path, '', ''))
+    return {
+        'agents': agents, 'profiles': profiles, 'tools': tools, 'mcp': servers,
+        'skills': [{'name': s.name, 'description': s.description} for s in get_registry(CONFIG.skills_dir)],
+        'runtime': {'model': CONFIG.model, 'base_url': clean_url,
+                    'api_key_env': 'DREAM_LLM_API_KEY' if CONFIG.llm_api_key else '',
+                    'credential_configured': bool(CONFIG.llm_api_key) or credential(CONFIG.model, ''),
+                    'max_tokens': CONFIG.max_output_tokens, 'retries': CONFIG.model_retries,
+                    'reasoning_effort': CONFIG.reasoning_effort, 'browser_enabled': CONFIG.browser_enabled},
+    }
 
 
 @router.get('/profiles')

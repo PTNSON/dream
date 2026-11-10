@@ -1,3 +1,4 @@
 # Keep the Linux launcher usable in Windows checkouts / WSL.
 runfrontend.sh text eol=lf
 runfrontend.bat text eol=crlf
+backend/browser/*.cjs text eol=lf

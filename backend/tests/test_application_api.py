@@ -212,7 +212,8 @@ class HttpLifecycleTests(unittest.IsolatedAsyncioTestCase):
         parts=urlsplit(os.environ['DREAM_TEST_PG_DSN']);query=dict(parse_qsl(parts.query));query['options']=f'-csearch_path={self.schema},pg_catalog'
         self.env=dict(os.environ,DREAM_PG_DSN=urlunsplit(parts._replace(query=urlencode(query))),DREAM_API_TOKEN='http-local-fixture',DREAM_MODEL='invalid:no-provider',
             DREAM_PROXY='0',DREAM_AUTO_REPORT='0',DREAM_WORKDIR=str(Path(self.temp.name)/'work'),DREAM_OUT_DIR=str(Path(self.temp.name)/'out'),
-            DREAM_DEBOUNCE='0',DREAM_HEARTBEAT='0.1',DREAM_STAGNATION_ROUNDS='0',DREAM_DEADLINE='120',PYTHONDONTWRITEBYTECODE='1')
+            DREAM_DEBOUNCE='0',DREAM_HEARTBEAT=getattr(self,'heartbeat_seconds','0.1'),DREAM_STAGNATION_ROUNDS='0',
+            DREAM_DEADLINE=getattr(self,'deadline_seconds','120'),PYTHONDONTWRITEBYTECODE='1')
         self.processes=[];self.addAsyncCleanup(self.cleanup)
         await self.start()
 

@@ -67,6 +67,14 @@ Before re-requesting a URL you (or another worker) may already have fetched this
 task, call traffic_search and reuse the captured response via traffic_get instead of sending it \
 again.
 
+Work in batches, not one probe per turn — every turn costs an LLM round-trip. When testing a \
+list of payloads, parameters, or endpoints, write ONE script (bash or python) in the working \
+directory that tries them all in a single run_command, saves each raw response to files, and \
+prints a compact PASS/FAIL summary; then read the summary and grep the saved files for the \
+interesting cases. Pipe large responses through grep/jq/head -c and save full bodies to files \
+instead of letting them flood the conversation. Do not issue one command per payload when a \
+loop would do.
+
 After finishing the intent, summarize in one sentence what you did and which facts you saved.
 
 **Intermediate artifact rules**: Write ALL scripts, payloads, captured response bodies, temporary \

@@ -6,7 +6,7 @@ Cài Docker Desktop (Windows/macOS) hoặc Docker Engine + Compose v2 trở lên
 Mở terminal tại thư mục chứa `docker-compose.yml`, chạy:
 
 ```sh
-docker compose up -d --build
+docker compose up -d --wait
 ```
 
 Đợi build lần đầu, rồi mở **http://localhost:8386**. Lệnh này chạy PostgreSQL, API,
@@ -14,7 +14,23 @@ frontend production và bước khởi tạo token nội bộ. Không cần cài
 máy, tạo database hay tự ghép token UI/API. Không kèm target lab.
 
 Có thể dùng `runfrontend.bat` trên Windows hoặc `bash runfrontend.sh` trên Linux/macOS;
-hai script chạy cùng stack và chờ healthcheck hoàn tất. Xem trạng thái:
+hai script chạy cùng stack và chờ healthcheck hoàn tất.
+
+Khởi động hằng ngày không ép build lại. Khi cập nhật source, dùng
+`runfrontend.bat --build` hoặc `bash runfrontend.sh --build`.
+Launcher hỗ trợ `--status`, `--logs`, `--stop` và `--verify`.
+Compose dùng project `dream`; database tiếp tục dùng volume `dream_pgdata`, artifact
+giữ trong `dream-work/`, `out/` và `dream-proxy/` hiện có. Không tự tạo database mới
+hoặc xóa dữ liệu khi khởi động/cập nhật. Healthcheck API kiểm tra PostgreSQL và các
+dịch vụ Tasks, operations, registry, MainAgent. API có 45 giây để dọn process khi dừng.
+
+Windows có Docker Desktop thì launcher dùng Docker trực tiếp. Nếu chỉ có Docker
+Engine trong WSL, launcher chuyển sang distro WSL mặc định; distro đó cần có Bash,
+Docker và Compose. Terminal sẽ theo dõi log để giữ WSL hoạt động: giữ cửa sổ này mở
+khi đang dùng Dream. Chạy `--stop` trong terminal khác để dừng có chủ đích.
+Restart policy của container không giữ được WSL/máy host khi host đã tắt hoặc ngủ.
+
+Xem trạng thái:
 
 ```sh
 docker compose ps
@@ -37,7 +53,7 @@ ANTHROPIC_API_KEY=<key của bạn>
 
 Với endpoint tương thích OpenAI, dùng `DREAM_MODEL=openai:<model của provider>`,
 `DREAM_LLM_BASE_URL` và `DREAM_LLM_API_KEY`. Bỏ trống các provider không dùng.
-Chạy lại `docker compose up -d --build` để cập nhật environment của container.
+Chạy lại `docker compose up -d --wait` để cập nhật environment của container.
 UI quản lý LLM profiles chưa được triển khai. Agent chưa được gán profile riêng dùng
 cấu hình model toàn cục từ `.env`. Nếu đã gán profile qua registry API, profile đó
 được ưu tiên và không tự bị ghi đè khi sửa `.env`; xem [Agent registry](docs/AGENT_REGISTRY.md).
@@ -68,6 +84,46 @@ giữ chế độ HTTP-only; Linux Docker cung cấp toolchain shell/proxy.
 
 Dashboard/Tasks đọc API thật. Khi API không sẵn sàng, UI hiển thị trạng thái kết nối;
 không tự thay bằng dữ liệu mẫu. Không có task/model call nào được tạo chỉ vì mở UI.
+
+## Kiểm chứng Docker / Pause / Resume / recordings
+
+Chạy sau khi Docker đã hoạt động:
+
+```sh
+docker compose --profile verify run --build --rm verify
+```
+
+Hoặc dùng `runfrontend.bat --verify` / `bash runfrontend.sh --verify`.
+Lệnh này dùng model giả lập, không cần API key, không gọi provider và không truy cập
+Juice Shop. Nó dùng PostgreSQL test riêng (dữ liệu trong RAM), schema riêng,
+thư mục làm việc tạm, API HTTP riêng
+và tự dọn dữ liệu test sau khi xong; không thêm Task mẫu vào Dashboard đang sử dụng.
+Test giả lập không đánh giá năng lực pentest của model thật.
+
+Mặc định giữ Worker hoạt động 330 giây để kiểm tra vượt mốc 5 phút, sau đó:
+Pause → kiểm tra checkpoint/recordings → khởi động lại API test → kiểm tra còn Paused
+→ Resume → Completed. Một lỗi model có chủ đích được ghi để kiểm chứng truy vết lỗi.
+Token trong báo cáo là số giả lập để kiểm tra đường ghi/đọc, không phải chi phí thực.
+
+Kết quả ở `out/verification/result.json`, chi tiết ở `lifecycle.json`, lịch sử ở
+`task-history.jsonl`, `failure-history.jsonl` và log API/`verification.log`.
+Mã thoát khác 0 nghĩa là có kiểm tra thất bại. Có thể đặt
+`DREAM_SMOKE_ACTIVE_SECONDS=0` cho lượt kiểm tra nhanh; đây là độ dài test, không
+thay đổi timeout Task thật. Khởi động lại dịch vụ không tự resume Task đã Pause.
+Launcher `--verify` tự dừng/xóa container database test sau kiểm tra. Nếu gọi trực
+tiếp bằng Compose, dọn riêng bằng `docker compose --profile verify stop verify-db`
+và `docker compose --profile verify rm -f verify-db`; database thật không bị tác động.
+
+## Browser cho Worker
+
+Docker đóng gói Chromium + Playwright MCP/CLI và skill `playwright-cli` với đủ
+9 tài liệu tham chiếu. Sau cập nhật, build lại bằng `runfrontend.bat --build` hoặc
+`bash runfrontend.sh --build`. Worker nhận browser qua registry; mỗi intent có
+cookie/storage và CLI session riêng. Đọc [cách hoạt động và giới hạn khôi phục](docs/BROWSER_RUNTIME.md).
+
+Chạy `runfrontend.bat --verify-browser` hoặc `bash runfrontend.sh --verify-browser`
+để kiểm tra Chromium thật trên fixture nội bộ, không dùng model API hay lab thật.
+Kết quả ở `out/verification/browser-result.json`.
 
 ## Juice Shop / target chạy riêng
 

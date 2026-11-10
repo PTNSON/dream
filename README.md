@@ -6,13 +6,20 @@ Requires Docker Engine / Docker Desktop with Docker Compose v2 or newer. From th
 checkout, start the production web UI, API and PostgreSQL together:
 
 ```sh
-docker compose up -d --build
+docker compose up -d --wait
 ```
 
 Open **http://localhost:8386** once the services are healthy. No host Node.js, Python,
 manual database setup or manual internal API token is needed. The first build downloads
 the images and dependencies. `runfrontend.bat` (Windows) or `bash runfrontend.sh`
-(Linux/macOS) runs the same stack and waits until it is ready.
+(Linux/macOS) runs the same stack and waits until it is ready. Use the launcher's
+`--build` option when updating source; ordinary starts reuse existing images.
+The launcher also supports `--status`, `--logs`, `--stop`, and provider-free
+`--verify` (including a 330-second Task, Pause/Resume, recordings, and API restart).
+See [verification and WSL operation](run.md).
+
+Docker also bundles headless Chromium, Playwright MCP/CLI and the full
+`playwright-cli` skill for Workers. See [browser setup, isolation and verification](docs/BROWSER_RUNTIME.md).
 
 To execute agents, copy `.env.example` to `.env`, set your model and provider key,
 then run the command again. Opening the UI itself does not require a provider key.
@@ -50,7 +57,8 @@ modes/model-routing work is separate.
 Agent management now has a database registry, prompt versions, model profiles,
 tool/skill/MCP assignments, persisted custom conversations and trigger jobs with
 authenticated APIs. See [Agent registry](docs/AGENT_REGISTRY.md) for setup and API
-contracts. The management UI is still pending; the task lifecycle API is implemented.
+contracts. The [System UI](docs/SYSTEM_UI_2026-11-10.md) now manages LLM profiles,
+agents, MCP servers, installed skills and built-in tools.
 
 Task admission now supports authenticated creation/Start, a PostgreSQL FIFO queue,
 `DREAM_MAX_TASKS` and one isolated process per managed task. Direct CLI and API tasks
@@ -73,8 +81,8 @@ security testing, built in Python on LangGraph.
 
 This is a learning project with a working CLI core, task service, Dashboard/Tasks UI,
 proxy, guarded tools, deadlines, agent history/recovery, Reporter/Retester and an agent
-registry. The registry management UI, specialized orchestration modes and model
-failover remain in progress.
+registry and System settings UI. Specialized orchestration modes, durable UI skill
+package/code editing and model failover remain in progress.
 
 > **Authorization.** The included domain tool only reads HTTP response headers, but this is a
 > testing framework. Use it only against systems you own or are explicitly authorized to test.

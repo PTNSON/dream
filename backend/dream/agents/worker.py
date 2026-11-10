@@ -35,7 +35,7 @@ def build_worker_agent(
 ):
     tool_set = (
         tools.make_worker_graph_tools(store, intent_id, worker, on_finding=on_finding,
-                                      on_finding_recorded=on_finding_recorded)
+                                      on_finding_recorded=on_finding_recorded, workdir=workdir)
         + tools.make_fs_tools(workdir, full=False)
         + tools.make_shell_tools(store, intent_id, workdir)
         + tools.make_web_tools(store, intent_id, workdir)
@@ -43,6 +43,7 @@ def build_worker_agent(
         + domain_tools
     )
     return configured_agent(store, 'worker', system_prompt, tool_set, get_model,
+        browser_context={'intent_id': intent_id, 'workdir': workdir},
         checkpointer=get_checkpointer(store),
         pre_model_hook=make_pre_model_hook(drain_steer,
             store=store if issubclass(type(store), Store) else None, intent_id=intent_id),

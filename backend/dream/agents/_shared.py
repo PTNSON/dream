@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Callable, Optional
 
 from langchain_core.messages import HumanMessage
-from langchain_core.messages.utils import count_tokens_approximately, trim_messages
+from langchain_core.messages.utils import trim_messages
 from langgraph.checkpoint.memory import MemorySaver
 
 from ..config import CONFIG
@@ -25,6 +25,26 @@ _STEER_PREFIX = (
     "(This is the planner's immediate instruction for this intent; it takes precedence over "
     "your current plan. Adjust your next action accordingly.)"
 )
+
+# Tool output (JSON, HTML, minified JS) tokenizes at roughly 2-2.5 chars/token, half the
+# 4 chars/token of prose that count_tokens_approximately assumes; measured worker runs
+# trimmed to the 30K budget were sent as ~60K real input tokens.
+_CHARS_PER_TOKEN = 2.5
+
+
+def _count_tokens(messages) -> int:
+    total = 0
+    for msg in messages:
+        content = getattr(msg, "content", msg)
+        if isinstance(content, str):
+            total += len(content)
+        elif isinstance(content, list):
+            for part in content:
+                if isinstance(part, str):
+                    total += len(part)
+                elif isinstance(part, dict):
+                    total += len(str(part.get("text") or part.get("content") or ""))
+    return int(total / _CHARS_PER_TOKEN)
 
 
 def make_pre_model_hook(drain_steer: Optional[Callable[[], Optional[str]]] = None,
@@ -55,7 +75,7 @@ def make_pre_model_hook(drain_steer: Optional[Callable[[], Optional[str]]] = Non
         trimmed = trim_messages(
             messages,
             max_tokens=CONFIG.compaction_tokens,
-            token_counter=count_tokens_approximately,
+            token_counter=_count_tokens,
             strategy="last",
             include_system=True,
             start_on="human",

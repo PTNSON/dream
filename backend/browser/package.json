@@ -1,0 +1,10 @@
+{
+  "name": "dream-browser-runtime",
+  "private": true,
+  "version": "1.0.0",
+  "dependencies": {
+    "@playwright/mcp": "0.0.85",
+    "@playwright/cli": "0.1.24",
+    "@playwright/test": "1.66.0-alpha-1794252756000"
+  }
+}

@@ -28,7 +28,7 @@ def candidate_tools(store, role, workdir, finding_id=None):
     common = (tools.make_fs_tools(workdir, full=role in ('planner','custom'))
               + tools.make_shell_tools(store, None, workdir) + tools.make_web_tools(store, None, workdir))
     if role == 'worker':
-        return common + tools.make_worker_graph_tools(store, 0, 'catalogue')
+        return common + tools.make_worker_graph_tools(store, 0, 'catalogue', workdir=workdir)
     if role == 'retester':
         from .tools.retest import make_retester_tools
         return common + make_retester_tools(store, finding_id or 0, [])
@@ -73,7 +73,7 @@ async def seed_catalog(pool):
     # The skill meta-tool can be assigned to probe-capable roles independently of
     # whether a particular installation currently contains api-recon.
     from langchain_core.tools import StructuredTool
-    async def skill(name: str = ''):
+    async def skill(name: str = '', reference: str = ''):
         """List or load assigned on-disk skills."""
         return {}
     for role in ('planner','worker','retester','custom'):
@@ -93,7 +93,7 @@ class _CheckpointModel(BaseChatModel):
 
 
 class RuntimeAgent:
-    def __init__(self, store, key, system, candidates, model_factory, options, profile_override=None):
+    def __init__(self, store, key, system, candidates, model_factory, options, profile_override=None, browser_context=None):
         self.store, self.key, self.system = store, key, system
         self.candidates, self.options, self.profile_override = candidates, options, profile_override
         self.model, self.model_error = None, None
@@ -103,6 +103,8 @@ class RuntimeAgent:
             self.model_error = error  # a selected registry profile can replace an unset global model
         self.base = create_react_agent(_CheckpointModel(), candidates, prompt=system, **options)
         self._registered = False
+        self.browser_context = browser_context
+        self._browser = None
 
     async def settings(self):
         registry = Registry(self.store.pool)
@@ -128,7 +130,8 @@ class RuntimeAgent:
             from .mcp_runtime import attach
             from .execution import actions_allowed
             if actions_allowed():
-                selected += await attach(stack, cfg['mcp'])
+                selected += await attach(stack, cfg['mcp'], browser=self._browser,
+                                         workdir=(self.browser_context or {}).get('workdir'))
         if len({t.name for t in selected}) != len(selected):
             raise ValueError('duplicate tool names after runtime assembly')
         body = cfg['prompt']
@@ -146,11 +149,22 @@ class RuntimeAgent:
                     system = body.replace('{goal}', goal or '')
             else:
                 system = body + ('\n' + system if cfg['role'] == 'custom' else '')
+        if self._browser:
+            system += ('\nBrowser runtime: Playwright MCP and playwright-cli are installed. Browser profiles, '
+                       'CLI sessions and artifacts belong to this intent. Use assigned browser MCP tools or '
+                       'run_command for playwright-cli; load the playwright-cli skill and its references when assigned. MCP and CLI have separate '
+                       'cookies/DOM refs: keep one interface for an authentication flow or explicitly transfer '
+                       'storage state. After Resume, navigate again and obtain fresh snapshot refs.')
         return create_react_agent(model, tools.harden(selected), prompt=system, **self.options)
 
     async def ainvoke(self, inputs, config=None, **kwargs):
         cfg = await self.settings()
         async with AsyncExitStack() as stack:
+            if self.browser_context and CONFIG.browser_enabled:
+                from .browser_runtime import BrowserRun
+                self._browser = BrowserRun(self.store, **self.browser_context)
+                self._browser.begin()
+                stack.push_async_callback(self._browser.close)
             async with asyncio.timeout(cfg['run_seconds'] or None):
                 graph = await self._graph(cfg, stack)
                 config = dict(config or {})
@@ -162,7 +176,7 @@ class RuntimeAgent:
         return await self.base.aget_state(config, **kwargs)
 
 
-def configured_agent(store, key, system, candidates, model_factory, **options):
+def configured_agent(store, key, system, candidates, model_factory, *, browser_context=None, **options):
     if not isinstance(store, Store) or getattr(store, 'pool', None) is None:  # standalone builders/fakes keep their previous contract
         return create_react_agent(model_factory(), tools.harden(candidates), prompt=system, **options)
-    return RuntimeAgent(store, key, system, candidates, model_factory, options)
+    return RuntimeAgent(store, key, system, candidates, model_factory, options, browser_context=browser_context)

@@ -17,12 +17,13 @@ def main():
     if os.name == 'nt':
         os.environ['DREAM_CMD_ENABLED'] = '0'
         os.environ['DREAM_PROXY'] = '0'
+        os.environ['DREAM_BROWSER'] = '0'
     from dream.config import CONFIG
     runtime = backend / '.runtime'
     runtime.mkdir(exist_ok=True)
     fields = ('deadline_seconds', 'run_timeout_seconds', 'planner_timeout_seconds',
               'settle_timeout_seconds', 'max_turns', 'stagnation_rounds', 'max_output_tokens',
-              'model_retries', 'max_tasks', 'max_operations', 'command_enabled', 'proxy_enabled')
+              'model_retries', 'max_tasks', 'max_operations', 'command_enabled', 'proxy_enabled', 'browser_enabled')
     (runtime / 'active-config.json').write_text(json.dumps(
         {name: getattr(CONFIG, name) for name in fields}, indent=2), encoding='utf-8')
     import uvicorn

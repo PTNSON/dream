@@ -60,6 +60,33 @@ class RegistryValidationTests(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get('DREAM_TEST_PG_DSN'), 'set a dedicated DREAM_TEST_PG_DSN')
 class RegistryPostgresTests(unittest.IsolatedAsyncioTestCase):
+    async def test_planner_completion_upgrade_preserves_custom_text_and_revisions(self):
+        from dream.prompts.planner import COMPLETION_RULE, LEGACY_COMPLETION_RULE
+        current = await self.reg.get('planner')
+        old = current['prompt'].replace(COMPLETION_RULE, LEGACY_COMPLETION_RULE)
+        edited = 'Operator-specific planning guidance.\n' + old
+        await self.reg.save_prompt('planner', PromptInput(body=edited, expected_revision=current['prompt_revision']))
+        # API startup and worker processes can seed concurrently after an upgrade.
+        await asyncio.gather(*(self.reg.seed() for _ in range(3)))
+        updated = await self.reg.get('planner')
+        self.assertEqual(updated['prompt'], 'Operator-specific planning guidance.\n' + current['prompt'])
+        self.assertEqual(updated['prompt_revision'], current['prompt_revision'] + 2)
+        async with self.pool.acquire() as con:
+            self.assertEqual(await con.fetchval(
+                "SELECT body FROM registry_prompts WHERE agent_key='planner' AND revision=$1",
+                current['prompt_revision'] + 1), edited)
+        await self.reg.seed()
+        self.assertEqual((await self.reg.get('planner'))['prompt_revision'], updated['prompt_revision'])
+
+    async def test_planner_completion_upgrade_keeps_other_custom_prompts(self):
+        current = await self.reg.get('planner')
+        custom = 'Use my custom objective acceptance process.'
+        await self.reg.save_prompt('planner', PromptInput(body=custom, expected_revision=current['prompt_revision']))
+        await self.reg.seed()
+        updated = await self.reg.get('planner')
+        self.assertEqual(updated['prompt'], custom)
+        self.assertEqual(updated['prompt_revision'], current['prompt_revision'] + 1)
+
     async def test_zero_budgets_migrate_without_resetting_existing_configuration(self):
         async with self.pool.acquire() as con:
             # Emulate a released positive-only schema and an operator's old values.

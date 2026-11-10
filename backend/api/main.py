@@ -57,6 +57,7 @@ async def lifespan(app: FastAPI):
     app.state.chat_service_status = {'state':'starting' if os.environ.get('DREAM_API_TOKEN') else 'disabled'}
     chats = asyncio.create_task(chat_service(_pool, status=app.state.chat_service_status)) if os.environ.get('DREAM_API_TOKEN') else None
     app.state.chat_service = chats
+    app.state.background_services = {'tasks': manager, 'operations': operations, 'registry': scheduler}
     try:
         yield
     finally:
@@ -114,8 +115,19 @@ async def health(request: Request):
     runner = getattr(request.app.state, 'chat_service', None)
     if runner is not None and runner.done():
         state = 'stopped'
-    ready = state in ('running','disabled')
-    return JSONResponse({'ok':ready,'services':{'mainagent':state}},status_code=200 if ready else 503)
+    services = {'mainagent': state}
+    for name, task in getattr(request.app.state, 'background_services', {}).items():
+        services[name] = 'disabled' if task is None else ('stopped' if task.done() else 'running')
+    if hasattr(request.app.state, 'background_services'):
+        try:
+            async with asyncio.timeout(3):
+                async with request.app.state.pool.acquire() as con:
+                    await con.fetchval('SELECT 1')
+            services['database'] = 'ready'
+        except Exception:
+            services['database'] = 'unavailable'
+    ready = all(value in ('running', 'disabled', 'ready') for value in services.values())
+    return JSONResponse({'ok':ready,'services':services},status_code=200 if ready else 503)
 
 
 @app.get("/api/tasks")
@@ -209,7 +221,7 @@ def main() -> None:
     import uvicorn
 
     port = int(os.environ.get("DREAM_API_PORT", "8000"))
-    uvicorn.run(app, host="0.0.0.0", port=port, log_level="info")
+    uvicorn.run(app, host="0.0.0.0", port=port, log_level="info", timeout_graceful_shutdown=30)
 
 
 if __name__ == "__main__":

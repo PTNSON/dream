@@ -30,14 +30,21 @@ _SIDE_SYSTEM = (
 )
 
 
-def _trace_tool(store: Store):
+def _trace_tool(store: Store, workdir: Optional[str] = None):
     async def get_worker_trace(intent_id: StrictInt, after_id: StrictInt = 0,
                                limit: StrictInt = 20, query: str = "",
                                step_ids: Optional[list[StrictInt]] = None) -> dict:
         try:
-            return await _context_reader(store, 'context_worker_trace', 'get_worker_trace')(intent_id, after_id, limit, query, step_ids)
+            result = await _context_reader(store, 'context_worker_trace', 'get_worker_trace')(intent_id, after_id, limit, query, step_ids)
         except ValueError as exc:
             return {"error": str(exc)}
+        if workdir:
+            from ._spill import spill
+            for step in result.get("steps") or []:
+                detail = step.get("detail")
+                if isinstance(detail, str):
+                    step["detail"] = spill(detail, workdir, f"trace-{step['id']}")
+        return result
 
     return StructuredTool.from_function(
         coroutine=get_worker_trace, name="get_worker_trace",
@@ -162,7 +169,8 @@ def make_planner_tools(
 # ---- WORKER: write assets/facts/findings; read other workers' traces ----
 def make_worker_graph_tools(store: Store, intent_id: int, worker: str,
                             on_finding: Optional[Callable[[str], None]] = None,
-                            on_finding_recorded: Optional[Callable[[int, str], None]] = None) -> list:
+                            on_finding_recorded: Optional[Callable[[int, str], None]] = None,
+                            workdir: Optional[str] = None) -> list:
     async def insert_asset(type: str, payload: dict) -> str:
         """type is one of root_domain|subdomain|ip|service|endpoint."""
         if type not in _ASSET_TYPES:
@@ -211,7 +219,16 @@ def make_worker_graph_tools(store: Store, intent_id: int, worker: str,
 
     async def traffic_get(evidence_id: int) -> dict:
         """Retrieve the full request+response of one captured flow (no re-sending)."""
-        return await store.get_evidence(int(evidence_id)) or {"error": "not found in this task"}
+        row = await store.get_evidence(int(evidence_id))
+        if row is None:
+            return {"error": "not found in this task"}
+        if workdir:
+            from ._spill import spill
+            for side in ("request", "response"):
+                body = (row.get(side) or {}).get("body")
+                if isinstance(body, str):
+                    row[side]["body"] = spill(body, workdir, f"traffic-{evidence_id}-{side}")
+        return row
 
     async def ask_side_question(question: str) -> str:
         """Ask a focused sub-question in a SEPARATE context (does not pollute this run)."""
@@ -256,7 +273,7 @@ def make_worker_graph_tools(store: Store, intent_id: int, worker: str,
         StructuredTool.from_function(coroutine=list_assets, name="list_assets",
             description="Look up this task's discovered asset IDs before recording results. "
                         "Do not invent IDs or treat every listed asset as tested."),
-        _trace_tool(store),
+        _trace_tool(store, workdir),
         StructuredTool.from_function(coroutine=traffic_search, name="traffic_search",
             description="Search traffic already captured in THIS task (url/body). Check before re-requesting a URL."),
         StructuredTool.from_function(coroutine=traffic_get, name="traffic_get",

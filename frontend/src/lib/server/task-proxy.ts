@@ -40,7 +40,7 @@ export function parseTaskJSON(text: string) {
   );
 }
 
-async function token() {
+export async function backendToken() {
   if (process.env.DREAM_API_TOKEN) return process.env.DREAM_API_TOKEN;
   try {
     const env = await readFile(path.resolve(process.cwd(), "../.env"), "utf8");
@@ -78,7 +78,7 @@ export async function proxyTask(request: NextRequest, parts: string[]) {
     );
   }
   try {
-    const secret = await token();
+    const secret = await backendToken();
     const origin = (
       process.env.DREAM_API_URL ??
       process.env.NEXT_PUBLIC_API_URL ??

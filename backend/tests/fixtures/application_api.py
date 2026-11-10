@@ -2,6 +2,7 @@
 import asyncio
 import functools
 import json
+import logging
 import os
 from pathlib import Path
 import sys
@@ -35,6 +36,8 @@ class ScriptedModel(BaseChatModel):
         done=AIMessage(content='local fixture completed')
         def call(name,args):return AIMessage(content='',tool_calls=[{'name':name,'args':args,'id':f'{name}-{len(messages)}'}])
         if self.role=='worker':
+            if any('RECORD_ERROR_FIXTURE' in str(m.content) for m in messages):
+                raise RuntimeError('scripted local model failure: no provider was contacted')
             response=done if any(isinstance(m,ToolMessage) or isinstance(m,HumanMessage) and m.content=='Continue execution.' for m in messages) else call('fixture_probe',{})
         elif self.role=='reporter':
             if any(isinstance(m,HumanMessage) and 'HOLD_FOR_RESTART' in str(m.content) for m in messages):await asyncio.Event().wait()
@@ -55,6 +58,9 @@ class ScriptedModel(BaseChatModel):
                     'test_event_id':observations[-1]['id'],'control_event_id':observations[0]['id'],'authentication':'not_required',
                     'prerequisites_verified':True,'issue_observed':True})
             else:response=done
+        # Synthetic usage verifies aggregation/recordings; it is never a provider bill.
+        response.usage_metadata={'input_tokens':32,'output_tokens':8,'total_tokens':40,
+                                 'input_token_details':{'cache_read':16}}
         return ChatResult(generations=[ChatGeneration(message=response)])
 
 
@@ -130,4 +136,6 @@ async def serve():
             http.should_exit=True;server.close();await server.wait_closed()
 
 
-if __name__=='__main__':asyncio.run(serve())
+if __name__=='__main__':
+    logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(name)s: %(message)s')
+    asyncio.run(serve())

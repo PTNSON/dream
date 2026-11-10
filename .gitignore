@@ -15,6 +15,19 @@ dream-work/
 dream-proxy/
 out/*.jsonl
 out/.*.jsonl.*.tmp
+out/verification/
+backend/browser/node_modules/
 
 # Local backend services and database files
 backend/.runtime/
+
+# Generated test reports/caches; keep test source and fixtures versioned.
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage/
+test-results/
+playwright-report/
+.taste-skill/
+.playwright-mcp/

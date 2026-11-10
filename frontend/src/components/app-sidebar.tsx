@@ -74,7 +74,7 @@ export function AppSidebar({ initialCollapsed = false, designPreview = true, col
 }) {
   const [selected, setSelected] = useState("dashboard");
   const pathname = usePathname();
-  const activeItem = designPreview ? selected : pathname.startsWith("/tasks") ? "tasks" : "dashboard";
+  const activeItem = designPreview ? selected : pathname.startsWith("/system/") ? pathname.split("/")[2] : pathname.startsWith("/tasks") ? "tasks" : "dashboard";
   const [collapsed, setCollapsed] = useState(initialCollapsed);
   const itemCount = groups.reduce((count, group) => count + group.items.length, 0);
   useEffect(() => {
@@ -128,8 +128,8 @@ export function AppSidebar({ initialCollapsed = false, designPreview = true, col
             <ul className={styles.list}>
               {group.items.map(({ id, label, icon: Icon }) => (
                 <li key={id}>
-                  {!designPreview && ["dashboard", "tasks"].includes(id) ? <Link
-                    href={id === "dashboard" ? "/" : "/tasks"}
+                  {!designPreview && ["dashboard", "tasks", "llm", "agents", "mcp", "skills", "tools"].includes(id) ? <Link
+                    href={id === "dashboard" ? "/" : id === "tasks" ? "/tasks" : `/system/${id}`}
                     className={styles.item}
                     data-selected={activeItem === id}
                     aria-current={activeItem === id ? "page" : undefined}
