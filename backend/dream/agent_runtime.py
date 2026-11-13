@@ -95,6 +95,9 @@ class _CheckpointModel(BaseChatModel):
 
 class RuntimeAgent:
     def __init__(self, store, key, system, candidates, model_factory, options, profile_override=None, browser_context=None, workdir=None):
+        if 'pre_model_hook' in options and 'state_schema' not in options:
+            from .agents._shared import CompactionState  # the hook persists its running summary here
+            options = {**options, 'state_schema': CompactionState}
         self.store, self.key, self.system = store, key, system
         self.candidates, self.options, self.profile_override = candidates, options, profile_override
         self.workdir = workdir
@@ -181,6 +184,9 @@ class RuntimeAgent:
 
 
 def configured_agent(store, key, system, candidates, model_factory, *, browser_context=None, workdir=None, **options):
+    if 'pre_model_hook' in options:  # the hook persists its running summary on CompactionState
+        from .agents._shared import CompactionState
+        options.setdefault('state_schema', CompactionState)
     if not isinstance(store, Store) or getattr(store, 'pool', None) is None:  # standalone builders/fakes keep their previous contract
         return create_react_agent(model_factory(), tools.harden(candidates, workdir=workdir), prompt=system, **options)
     return RuntimeAgent(store, key, system, candidates, model_factory, options, browser_context=browser_context, workdir=workdir)

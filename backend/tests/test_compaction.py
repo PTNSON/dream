@@ -16,7 +16,7 @@ from langgraph.prebuilt import create_react_agent
 from pydantic import Field
 
 from dream.agents import _shared
-from dream.agents._shared import _compact, _count_tokens, make_pre_model_hook
+from dream.agents._shared import CompactionState, _compact, _count_tokens, make_pre_model_hook
 from dream.message_history import complete_invalid_tool_calls
 
 
@@ -60,6 +60,7 @@ def _long_history(pairs=60, size=2000):
 
 def _build_agent(agent_model):
     return create_react_agent(agent_model, [_TOOL], prompt="SYSTEM MANDATE",
+                              state_schema=CompactionState,
                               pre_model_hook=make_pre_model_hook(), checkpointer=MemorySaver())
 
 
@@ -145,26 +146,37 @@ class CompactionHookTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("[Compacted history summary]", seen[1].content)  # deterministic fallback
 
     async def test_compact_never_empty_with_tiny_budget(self):
-        state = {"summary": "", "watermark": 0}
         with patch.object(_shared, "get_model", return_value=RecordingModel(reply="S")):
-            result = await _compact(_long_history(pairs=10), state, budget=200)
-        self.assertTrue(result)
-        self.assertIn(result[0].type, ("human", "ai"))
-        self.assertTrue(state["summary"])
+            out, summary, watermark = await _compact(_long_history(pairs=10), "", 0, 200)
+        self.assertTrue(out)
+        self.assertIn(out[0].type, ("human", "ai"))
+        self.assertTrue(summary)
 
     async def test_watermark_advances_and_summary_persists(self):
-        state = {"summary": "", "watermark": 0}
         msgs = _long_history()
         with patch.object(_shared, "get_model", return_value=RecordingModel(reply="S1")):
-            await _compact(msgs, state, budget=30000)
-        first_watermark = state["watermark"]
-        self.assertGreater(first_watermark, 0)
-        self.assertEqual(state["summary"], "S1")
-        # A second step under budget reuses the summary without re-summarizing.
-        with patch.object(_shared, "get_model", return_value=RecordingModel(reply="S2")) as m:
-            result = await _compact(msgs, state, budget=30000)
-        self.assertEqual(state["summary"], "S1")
-        self.assertIn("S1", result[0].content)
+            out1, summary1, watermark1 = await _compact(msgs, "", 0, 30000)
+        self.assertGreater(watermark1, 0)
+        self.assertEqual(summary1, "S1")
+        # A second step under budget (watermark already past the folded prefix) reuses the
+        # summary without re-summarizing, and never starts the window on an orphan tool.
+        with patch.object(_shared, "get_model", return_value=RecordingModel(reply="S2")):
+            out2, summary2, watermark2 = await _compact(msgs, summary1, watermark1, 30000)
+        self.assertEqual(summary2, "S1")
+        self.assertIn("S1", out2[0].content)
+        self.assertNotEqual(out2[1].type if len(out2) > 1 else "human", "tool")
+
+    async def test_stale_watermark_from_a_reused_agent_resets(self):
+        # The planner is built once and re-invoked with a fresh message list each round.
+        # A watermark left over from a previous round must not slice the new, shorter list
+        # into an orphan-tool window (the DeepSeek 400 bug). It resets to 0 instead.
+        fresh_round = [HumanMessage("new round prompt"),
+                       AIMessage(content="", tool_calls=[{"name": "echo", "args": {"x": "a"}, "id": "c0"}]),
+                       ToolMessage(content="ok", tool_call_id="c0")]
+        out, summary, watermark = await _compact(fresh_round, "leftover summary", 99, 30000)
+        self.assertEqual(watermark, 0)
+        self.assertEqual(summary, "")
+        self.assertNotEqual(out[0].type, "tool")
 
 
 if __name__ == "__main__":

@@ -5,6 +5,14 @@ budget, the older prefix is SUMMARIZED by the LLM into a running summary (inform
 is condensed, not discarded) and the most recent turns are kept raw. The summary is
 held per intent run and only re-generated when new history crosses the budget again,
 so the stable system+summary prefix stays prefix-cache friendly.
+
+The running summary and its watermark live in GRAPH STATE (compaction_summary /
+compaction_watermark on CompactionState), not in a hook-closure. A long-lived agent
+object (the planner is built once and re-invoked each round with a fresh message list)
+therefore never leaks a previous session's watermark into the next one: a fresh session
+starts with a fresh, unset state. The recent window is selected with langchain-core's
+`trim_messages`, which keeps tool_calls/ToolMessage pairs intact and never begins the
+window on an orphan ToolMessage — the condition DeepSeek rejects with a 400.
 """
 from __future__ import annotations
 
@@ -13,8 +21,9 @@ import json
 import logging
 from typing import Callable, Optional
 
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import HumanMessage, SystemMessage, trim_messages
 from langgraph.checkpoint.memory import MemorySaver
+from langgraph.prebuilt.chat_agent_executor import AgentState
 
 from ..config import CONFIG
 from ..llm import get_model
@@ -24,6 +33,17 @@ log = logging.getLogger("dream.compaction")
 
 # Memory is only the standalone/test fallback without a Store pool.
 _checkpointer = MemorySaver()
+
+
+class CompactionState(AgentState):
+    """AgentState + per-session running-summary state.
+
+    Stored in graph state (JSON-safe str/int) so it is scoped to one checkpoint
+    session and resets automatically when a new session starts — never a shared
+    Python closure that leaks across the planner's successive rounds.
+    """
+    compaction_summary: str
+    compaction_watermark: int
 
 
 def get_checkpointer(store=None):
@@ -134,11 +154,36 @@ async def _summarize(existing: str, prefix: list) -> str:
     return _fallback_summary(existing, prefix)
 
 
-def _clean_start(messages, idx: int) -> int:
-    # Never begin the kept window on an orphan ToolMessage (its AIMessage parent was folded).
+def _strip_leading_tools(messages: list) -> list:
+    # Never begin the kept window on an orphan ToolMessage (its AIMessage parent was folded,
+    # or complete_invalid_tool_calls shifted indices under a stored watermark). Providers
+    # reject a tool message not immediately preceded by its assistant tool_calls.
+    idx = 0
     while idx < len(messages) and getattr(messages[idx], "type", None) == "tool":
         idx += 1
-    return idx
+    return messages[idx:]
+
+
+def _recent_window(active: list, max_tokens: int) -> list:
+    """Most-recent turns that fit max_tokens, as a contiguous suffix of `active` whose
+    first message is never an orphan ToolMessage. Delegates the tool-pair-safe boundary
+    to langchain-core's trim_messages (strategy='last', start_on not a tool)."""
+    try:
+        window = trim_messages(
+            active,
+            strategy="last",
+            max_tokens=max_tokens,
+            token_counter=_count_tokens,
+            start_on=("human", "ai"),
+            include_system=False,
+            allow_partial=False,
+        )
+    except Exception:  # noqa: BLE001 — never let windowing crash the agent
+        log.warning("trim_messages failed; falling back to leading-tool strip", exc_info=True)
+        window = _strip_leading_tools(active)
+    # trim_messages returns the same message objects as a suffix; guarantee the invariant
+    # even if a future version changes behaviour.
+    return _strip_leading_tools(window)
 
 
 def _with_summary(summary: str, messages: list) -> list:
@@ -147,34 +192,37 @@ def _with_summary(summary: str, messages: list) -> list:
     return list(messages)
 
 
-async def _compact(messages: list, state: dict, budget: int) -> list:
-    """Return the messages to send to the model: running summary + a raw recent window.
+async def _compact(messages: list, summary: str, watermark: int, budget: int) -> tuple[list, str, int]:
+    """Return (llm_input_messages, new_summary, new_watermark).
 
-    state = {"summary": str, "watermark": int} persists across steps of one intent run;
-    messages[:watermark] is already folded into the summary. Never returns an empty list.
+    messages[:watermark] is already folded into `summary`. A watermark that no longer
+    fits the current list (a fresh session, or index drift from inserted repair messages)
+    is reset to 0. Never returns an empty message list.
     """
-    watermark = state["watermark"]
+    summary = summary or ""
+    if not (0 <= watermark <= len(messages)):
+        watermark, summary = 0, ""
     active = messages[watermark:]
     if not active:
-        return [HumanMessage(state["summary"] or "[Continuing the assigned intent.]")]
+        return [HumanMessage(summary or "[Continuing the assigned intent.]")], summary, watermark
+
     if _count_tokens(active) <= budget:
-        return _with_summary(state["summary"], active)
-    # Over budget: keep ~60% of the budget as raw recent turns, summarize the older rest.
-    keep = max(1, int(budget * 0.6))
-    idx, acc = len(active), 0
-    while idx > 0:
-        acc += _msg_tokens(active[idx - 1])
-        if acc > keep:
-            break
-        idx -= 1
-    idx = _clean_start(active, idx)
-    prefix, recent = active[:idx], active[idx:]
-    if prefix:
-        state["summary"] = await _summarize(state["summary"], prefix)
-        state["watermark"] = watermark + idx
-    if not recent:
-        recent = [HumanMessage("[Continuing the assigned intent.]")]
-    return _with_summary(state["summary"], recent)
+        window = _strip_leading_tools(active)
+        watermark += len(active) - len(window)   # drop folded orphan tool(s), keep state aligned
+    else:
+        keep = max(1, int(budget * 0.6))         # keep ~60% as raw recent turns, summarize the rest
+        window = _recent_window(active, keep)
+        prefix = active[:len(active) - len(window)]
+        if prefix:
+            summary = await _summarize(summary, prefix)
+            watermark += len(prefix)
+        if not window:
+            window = [HumanMessage("[Continuing the assigned intent.]")]
+
+    out = _with_summary(summary, window)
+    if not out:
+        out = [HumanMessage(summary or "[Continuing the assigned intent.]")]
+    return out, summary, watermark
 
 
 def make_pre_model_hook(drain_steer: Optional[Callable[[], Optional[str]]] = None,
@@ -183,12 +231,12 @@ def make_pre_model_hook(drain_steer: Optional[Callable[[], Optional[str]]] = Non
 
     Returns a hook usable as create_react_agent(pre_model_hook=...). Compaction summarizes
     the older history into a running summary and keeps recent turns raw, sending the result
-    via `llm_input_messages` without mutating stored checkpoint state. Workers with a Store
-    also pull operator commands from DB; stable message IDs let restored synchronous
-    checkpoints deduplicate corrections.
+    via `llm_input_messages` without mutating stored checkpoint message history. The running
+    summary/watermark persist in graph state (CompactionState), so each checkpoint session
+    keeps its own and a reused agent object never leaks one session's state into the next.
+    Workers with a Store also pull operator commands from DB; stable message IDs let restored
+    synchronous checkpoints deduplicate corrections.
     """
-    compaction = {"summary": "", "watermark": 0}
-
     async def pre_model_hook(state):
         messages = complete_invalid_tool_calls(state["messages"])
         updates: dict = {}
@@ -204,7 +252,15 @@ def make_pre_model_hook(drain_steer: Optional[Callable[[], Optional[str]]] = Non
                 steer = HumanMessage(_STEER_PREFIX.format(msg=msg))
                 messages.append(steer)
                 updates.setdefault('messages', []).append(steer)  # persist into state
-        updates["llm_input_messages"] = await _compact(messages, compaction, CONFIG.compaction_tokens)
+        out, summary, watermark = await _compact(
+            messages,
+            state.get("compaction_summary", ""),
+            state.get("compaction_watermark", 0),
+            CONFIG.compaction_tokens,
+        )
+        updates["llm_input_messages"] = out
+        updates["compaction_summary"] = summary
+        updates["compaction_watermark"] = watermark
         return updates
 
     return pre_model_hook
