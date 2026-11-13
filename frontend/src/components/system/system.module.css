@@ -47,6 +47,10 @@
   max-width: 1700px;
   margin: auto;
 }
+.content[data-full-width] {
+  padding: 0;
+  max-width: none;
+}
 .skip {
   position: fixed;
   top: 8px;
@@ -71,7 +75,7 @@
   font-size: 22px;
   letter-spacing: -0.5px;
   line-height: 1.3;
-  font-weight: 650;
+  font-weight: 700;
   margin: 0 0 6px;
 }
 .pageHeading p {
@@ -114,9 +118,13 @@
   border-radius: 9px;
   background: white;
   box-shadow: none;
+  transition:
+    border-color 0.15s ease,
+    box-shadow 0.15s ease;
 }
 .card:hover {
-  border-color: #aeb5bb;
+  border-color: #c4ccd3;
+  box-shadow: 0 2px 10px #18212b0a;
 }
 .cardMain {
   appearance: none;
@@ -143,13 +151,16 @@
   margin-bottom: 12px;
 }
 .cardIcon {
-  color: #505c63;
+  box-sizing: content-box;
+  padding: 7px;
+  background: #eef2f7;
+  border-radius: 8px;
+  color: #3d5a7a;
   flex-shrink: 0;
-  margin-top: 1px;
 }
 .cardName {
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 650;
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
@@ -201,22 +212,47 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 1px 6px;
-  border: 1px solid #e1e4e6;
-  border-radius: 4px;
+  padding: 1px 8px;
+  border: 1px solid transparent;
+  border-radius: 999px;
   font-size: 11px;
   line-height: 18px;
-  font-weight: 500;
+  font-weight: 600;
   white-space: nowrap;
-  background: #fff;
-  color: #58616a;
+  background: #f1f2f3;
+  color: #414b55;
+}
+.tag[data-tone="blue"] {
+  background: #eef4fb;
+  color: #2b5b9d;
+}
+.tag[data-tone="green"] {
+  background: #e8f5ef;
+  color: #08744f;
+}
+.tag[data-tone="amber"] {
+  background: #fdf3e0;
+  color: #946000;
+}
+.tag[data-tone="violet"] {
+  background: #f3f0fb;
+  color: #5b4bb4;
+}
+.tag[data-tone="red"] {
+  background: #fdeceb;
+  color: #b13d30;
 }
 .status {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  padding: 1px 8px;
+  border: 1px solid transparent;
+  border-radius: 999px;
   font-size: 11px;
-  color: #65717b;
+  font-weight: 600;
+  background: #f1f2f3;
+  color: #414b55;
   white-space: nowrap;
 }
 .status i {
@@ -224,12 +260,33 @@
   height: 5px;
   border-radius: 100%;
   background: #8a939a;
+  flex-shrink: 0;
 }
 .status[data-enabled="true"] {
-  color: #17704a;
+  color: #08744f;
+  background: #e8f5ef;
+  border-color: #c3e5d6;
 }
 .status[data-enabled="true"] i {
   background: #16865b;
+}
+.visibility {
+  padding: 0 20px 14px;
+  border-top: 1px solid #f1f3f4;
+  padding-top: 12px;
+}
+.visibilityLabel {
+  margin: 0 0 8px;
+  color: #626b73;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+  text-transform: uppercase;
+}
+.visibilityList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
 }
 .runtime {
   margin-bottom: 24px;
@@ -358,9 +415,10 @@
   text-align: left;
   padding: 0;
   cursor: pointer;
+  transition: color .15s ease;
 }
 .textButton:hover {
-  text-decoration: underline;
+  color: #1a5fb4;
 }
 .textButton:focus-visible {
   outline: 2px solid #394f44;
@@ -475,6 +533,9 @@
 }
 .sheet[data-wide="true"] {
   width: min(1000px, 100vw);
+}
+.sheet[data-compact="true"] {
+  width: min(448px, 100vw);
 }
 .sheetHeader {
   display: flex;
@@ -879,94 +940,6 @@
   justify-content: space-between;
   gap: 12px;
 }
-.fileLayout {
-  display: flex;
-  flex: 1;
-  min-height: 0;
-}
-.fileTree {
-  flex: 0 0 220px;
-  min-width: 0;
-  overflow: auto;
-  border-right: 1px solid #e3e7e9;
-  padding: 12px;
-}
-.fileTree > p {
-  font-size: 11px;
-  color: #727e87;
-  margin: 4px 8px 12px;
-}
-.fileTree button {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  max-width: 100%;
-  color: #5b6771;
-  background: none;
-  border: 0;
-  border-radius: 4px;
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-  min-height: 32px;
-  padding: 6px 8px;
-  text-align: left;
-  overflow-wrap: anywhere;
-}
-.fileTree button:hover {
-  background: #f5f6f7;
-}
-.fileTree button[data-selected="true"] {
-  background: #edf1ef;
-  color: #203b2d;
-  font-weight: 600;
-}
-.fileTree svg {
-  flex-shrink: 0;
-}
-.treeFolder {
-  margin-top: 5px;
-}
-.treeFolder h3 {
-  margin: 0;
-}
-.treeFolder h3 button {
-  font-weight: 500;
-  color: #414f59;
-  width: 100%;
-}
-.treeFolder h3 button > svg:last-child {
-  margin-left: auto;
-  transform: rotate(-90deg);
-  width: 12px;
-}
-.treeFolder h3 button[data-state="open"] > svg:last-child {
-  transform: none;
-}
-.treeChildren {
-  padding-left: 15px;
-  border-left: 1px solid #e2e7e4;
-  margin-left: 15px;
-}
-.fileView {
-  min-width: 0;
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-}
-.fileBar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 13px 20px;
-  border-bottom: 1px solid #e6e9eb;
-  font-size: 11px;
-  color: #6c7880;
-}
-.fileBar code {
-  overflow-wrap: anywhere;
-}
 .markdown {
   padding: 24px;
   overflow: auto;
@@ -1059,19 +1032,6 @@
   border: 0;
   border-top: 1px solid #e3e7e9;
   margin: 24px 0;
-}
-.fileCode {
-  flex: 1;
-  overflow: auto;
-  white-space: pre;
-  font:
-    12px/1.8 ui-monospace,
-    SFMono-Regular,
-    Consolas,
-    monospace;
-  padding: 24px;
-  margin: 0;
-  background: #fafbfb;
 }
 .filterTabs {
   display: flex;
@@ -1184,18 +1144,6 @@
     width: 100%;
     gap: 6px;
   }
-  .fileLayout {
-    flex-direction: column;
-  }
-  .fileTree {
-    flex: 0 0 160px;
-    max-height: 160px;
-    border-right: 0;
-    border-bottom: 1px solid #e3e7e9;
-  }
-  .fileView {
-    min-height: 0;
-  }
   .markdown {
     padding: 18px 16px;
   }
@@ -1221,11 +1169,8 @@
   }
 }
 
-/* Keep long file names and editor scrollbars quiet without replacing native scrolling. */
 .editorBody,
-.markdown,
-.fileCode,
-.fileTree {
+.markdown {
   scrollbar-width: thin;
   scrollbar-color: #cbd2ce transparent;
 }
@@ -1235,25 +1180,11 @@
 .tabList::-webkit-scrollbar {
   display: none;
 }
-.fileTree {
-  flex-basis: 250px;
-}
-.fileTree button > span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .tableFrame table th {
   font-size: 11px;
   letter-spacing: 0;
   text-transform: none;
   font-weight: 500;
-}
-@media (max-width: 760px) {
-  .fileTree {
-    flex-basis: 160px;
-  }
 }
 
 .input:focus-visible {

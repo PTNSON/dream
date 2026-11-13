@@ -69,8 +69,19 @@ export function Refresh({
     </TaskButton>
   );
 }
-export function Tag({ children }: { children: ReactNode }) {
-  return <span className={styles.tag}>{children}</span>;
+export type TagTone = "neutral" | "blue" | "green" | "amber" | "violet" | "red";
+export function Tag({
+  children,
+  tone = "neutral",
+}: {
+  children: ReactNode;
+  tone?: TagTone;
+}) {
+  return (
+    <span className={styles.tag} data-tone={tone}>
+      {children}
+    </span>
+  );
 }
 export function Status({ enabled }: { enabled: boolean }) {
   return (
@@ -210,6 +221,7 @@ export function Sheet({
   title,
   description,
   wide,
+  compact,
   pending = false,
   children,
 }: {
@@ -218,6 +230,7 @@ export function Sheet({
   title: string;
   description: string;
   wide?: boolean;
+  compact?: boolean;
   pending?: boolean;
   children: ReactNode;
 }) {
@@ -234,6 +247,7 @@ export function Sheet({
         <Dialog.Content
           className={styles.sheet}
           data-wide={wide}
+          data-compact={compact}
           onOpenAutoFocus={() => {
             returnFocus.current = document.activeElement as HTMLElement;
           }}

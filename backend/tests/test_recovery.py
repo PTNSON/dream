@@ -52,6 +52,17 @@ class RecoveryCliTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(inputs[-1].content, 'Continue execution.')
                 self.assertEqual(original, [start, *tail])
 
+    async def test_resume_keeps_valid_result_and_replies_to_invalid_parallel_call(self):
+        assistant = AIMessage(content='', tool_calls=[
+            {'name': 'local_echo', 'args': {'value': 'ok'}, 'id': 'valid'}],
+            invalid_tool_calls=[{'name': 'local_echo', 'args': '{broken',
+                                 'id': 'invalid', 'error': 'JSONDecodeError'}])
+        inputs = worker_resume_input([HumanMessage('start'), assistant,
+                                      ToolMessage('ok', tool_call_id='valid')])['messages']
+        self.assertEqual([m.tool_call_id for m in inputs if isinstance(m, ToolMessage)],
+                         ['invalid', 'valid'])
+        self.assertEqual(inputs[-1].content, 'Continue execution.')
+
 
 @unittest.skipUnless(os.environ.get('DREAM_TEST_PG_DSN'), 'set a dedicated DREAM_TEST_PG_DSN')
 class RecoveryPostgresTests(unittest.IsolatedAsyncioTestCase):

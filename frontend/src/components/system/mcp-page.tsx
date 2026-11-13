@@ -6,11 +6,12 @@ import { PlugsConnectedIcon } from "@phosphor-icons/react/dist/csr/PlugsConnecte
 import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import { TrashIcon } from "@phosphor-icons/react/dist/csr/Trash";
 import { ArrowClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowClockwise";
-import { useSystem } from "./system-context";
+import { useSystem, useUsageStats } from "./system-context";
 import { putSystem, systemRequest } from "@/lib/system-client";
-import type { MCPServer, MCPTool } from "@/lib/system-types";
+import type { AgentDetail, MCPServer, MCPTool } from "@/lib/system-types";
 import {
   Button,
+  Check,
   PageHeading,
   Refresh,
   Tag,
@@ -46,11 +47,13 @@ const blank: MCPServer = {
 };
 export function MCPPage() {
   const { data, loading, reload } = useSystem();
+  const { stats, reload: reloadStats } = useUsageStats();
   const { mcp, agents } = data!;
   const [editing, setEditing] = useState<MCPServer | null>(null),
     [creating, setCreating] = useState(false),
     [busy, setBusy] = useState(false),
     [deleting, setDeleting] = useState<MCPServer | null>(null),
+    [bindingBusy, setBindingBusy] = useState<string | null>(null),
     [query, setQuery] = useState("");
   async function remove() {
     if (!deleting) return;
@@ -66,6 +69,32 @@ export function MCPPage() {
       setBusy(false);
     }
   }
+  async function toggleAgent(serverKey: string, agentKey: string, assign: boolean) {
+    setBindingBusy(agentKey);
+    try {
+      const detail = await systemRequest<AgentDetail>(`agents/${agentKey}`);
+      const current = detail.mcp.map((s) => s.key);
+      const mcp = assign
+        ? [...new Set([...current, serverKey])]
+        : current.filter((k) => k !== serverKey);
+      await putSystem(`agents/${agentKey}/bindings`, {
+        tools: detail.tools,
+        skills: detail.skills,
+        mcp,
+      });
+      toast.success(
+        `${serverKey} ${assign ? "granted to" : "revoked from"} ${agentKey}`,
+      );
+      await reload();
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      setBindingBusy(null);
+    }
+  }
+  const assignable = agents.filter(
+    (a) => !["goals", "mainagent", "reporter"].includes(a.role),
+  );
   const filtered = mcp.filter((s) =>
     `${s.name} ${s.key} ${s.command} ${s.url}`
       .toLowerCase()
@@ -77,7 +106,13 @@ export function MCPPage() {
         title="MCP"
         description="Connect external tool servers and make them available to your agents."
       >
-        <Refresh onClick={() => void reload()} busy={loading} />
+        <Refresh
+          onClick={() => {
+            void reload();
+            void reloadStats();
+          }}
+          busy={loading}
+        />
         <Button
           variant="primary"
           onClick={() => {
@@ -105,6 +140,10 @@ export function MCPPage() {
             const assigned = agents.filter((a) =>
               a.mcp_keys.includes(server.key),
             );
+            const prefix = `mcp__${server.key}__`;
+            const calls = (stats?.tools ?? [])
+              .filter((u) => u.name.startsWith(prefix))
+              .reduce((sum, u) => sum + u.calls, 0);
             return (
               <Card className={styles.card} key={server.key}>
                 <button
@@ -120,7 +159,7 @@ export function MCPPage() {
                       <div className={styles.cardName}>{server.name}</div>
                       <div className={styles.cardKey}>{server.key}</div>
                     </div>
-                    <Tag>{server.transport.toUpperCase()}</Tag>
+                    <Tag tone="blue">{server.transport.toUpperCase()}</Tag>
                   </div>
                   <p className={`${styles.cardDescription} ${styles.mono}`}>
                     {server.transport === "stdio"
@@ -136,13 +175,35 @@ export function MCPPage() {
                     </span>
                     <span>·</span>
                     <span>
-                      {assigned.length}{" "}
-                      {assigned.length === 1 ? "agent" : "agents"}
+                      <b>{calls}</b> calls
                     </span>
                     <span>·</span>
                     <span>{server.timeout_seconds}s timeout</span>
                   </div>
                 </button>
+                <div className={styles.visibility}>
+                  <p className={styles.visibilityLabel}>
+                    Visibility (per-agent)
+                  </p>
+                  <div className={styles.visibilityList}>
+                    {assignable.map((a) => (
+                      <span key={a.key} className={styles.visibilityItem}>
+                        <Check
+                          checked={assigned.some((x) => x.key === a.key)}
+                          onCheckedChange={(v) =>
+                            void toggleAgent(server.key, a.key, v)
+                          }
+                          disabled={
+                            bindingBusy === a.key ||
+                            (!server.enabled &&
+                              !assigned.some((x) => x.key === a.key))
+                          }
+                          label={a.name}
+                        />
+                      </span>
+                    ))}
+                  </div>
+                </div>
                 <footer className={styles.cardFooter}>
                   <Status enabled={server.enabled} />
                   <button
@@ -230,6 +291,7 @@ function ServerEditor({
   existingKeys: string[];
 }) {
   const { reload, data } = useSystem();
+  const { stats } = useUsageStats();
   const [form, setForm] = useState(value),
     [tab, setTab] = useState("config"),
     [error, setError] = useState<string | null>(null),
@@ -490,6 +552,15 @@ function ServerEditor({
                                 >
                                   <code>{t.name}</code>
                                 </button>
+                                <span className={styles.rankCount}>
+                                  {" "}
+                                  ·{" "}
+                                  {stats?.tools.find(
+                                    (u) =>
+                                      u.name === `mcp__${value.key}__${t.name}`,
+                                  )?.calls ?? 0}{" "}
+                                  calls
+                                </span>
                                 <p>{t.description}</p>
                                 {selected === t.name && (
                                   <div style={{ marginTop: 16 }}>

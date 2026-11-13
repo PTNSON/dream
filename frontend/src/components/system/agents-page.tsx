@@ -136,7 +136,9 @@ export function AgentsPage() {
                     <div className={styles.cardName}>{agentLabel(a)}</div>
                     <div className={styles.cardKey}>{a.key}</div>
                   </div>
-                  <Tag>{a.builtin ? "Built-in" : "Custom"}</Tag>
+                  <Tag tone={a.builtin ? "blue" : "violet"}>
+                    {a.builtin ? "Built-in" : "Custom"}
+                  </Tag>
                 </div>
                 <p className={styles.cardDescription}>
                   {a.description ||

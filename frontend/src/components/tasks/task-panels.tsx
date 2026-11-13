@@ -19,6 +19,7 @@ import {
   type Task,
 } from "@/lib/task-types";
 import { Card } from "../ui/card";
+import { SeverityBadge } from "../severity-badge";
 import { DashboardSelect } from "../ui/dashboard-controls";
 import {
   TaskButton,
@@ -62,6 +63,8 @@ export function TaskMarkdown({ value }: { value: string }) {
   );
 }
 export function recordedText(event: AgentEvent) {
+  if (event.kind === "model_error" || event.kind === "tool_error")
+    return typeof event.data.message === "string" ? event.data.message : "";
   let message: unknown = event.kind === "tool_end" ? event.data.output : null;
   if (event.kind === "model_response" && Array.isArray(event.data.generations))
     message = event.data.generations[0]?.[0];
@@ -72,7 +75,21 @@ export function recordedText(event: AgentEvent) {
     item.data && typeof item.data === "object"
       ? (item.data as Record<string, unknown>)
       : item;
-  return textContent(body.content ?? body.text);
+  const content = textContent(body.content ?? body.text);
+  if (event.kind !== "model_response") return content;
+  const calls = Array.isArray(body.tool_calls) ? body.tool_calls : [];
+  const invalid = Array.isArray(body.invalid_tool_calls) ? body.invalid_tool_calls : [];
+  const callName = (call: unknown) =>
+    call && typeof call === "object" && "name" in call
+      ? String((call as { name: unknown }).name)
+      : "tool";
+  const details = [
+    ...(calls.length ? [`Called ${calls.map(callName).join(", ")}`] : []),
+    ...(invalid.length
+      ? [`Invalid tool arguments: ${invalid.map(callName).join(", ")}`]
+      : []),
+  ];
+  return [content, ...details].filter(Boolean).join("\n\n");
 }
 
 export function TaskOverview({ task }: { task: Task }) {
@@ -523,22 +540,7 @@ export function TaskFindings({ id }: { id: string }) {
       <TaskError message={nodes.error} />
       {nodes.rows.map((node) => (
         <div className={styles.item} key={node.id}>
-          <span
-            className={styles.severity}
-            style={{
-              color:
-                (
-                  {
-                    critical: "#ba2222",
-                    high: "#b44a15",
-                    medium: "#946000",
-                    low: "#2460aa",
-                  } as Record<string, string>
-                )[taskNodeSeverity(node)] ?? "#525c66",
-            }}
-          >
-            {taskNodeSeverity(node)}
-          </span>
+          <SeverityBadge severity={taskNodeSeverity(node)} />
           <div>
             <strong>{taskNodeTitle(node)}</strong>
             <span className={styles.meta}>

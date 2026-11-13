@@ -10,8 +10,13 @@ const names: Record<string, string> = {
   llm: "LLM",
   agents: "Agent",
   mcp: "MCP",
-  skills: "Skill",
+  skills: "Skills",
   tools: "Tool",
+  notifications: "Notifications",
+  interception: "Interception rules",
+  blocking: "Asset blocking",
+  approvals: "Approval records",
+  logs: "System logs",
 };
 function CatalogBoundary({ children }: { children: ReactNode }) {
   const { data, error, reload } = useSystem();
@@ -45,7 +50,7 @@ export function SystemShell({ children }: { children: ReactNode }) {
             <span className={styles.slash}>/</span>
             <strong>{names[path] ?? "Configuration"}</strong>
           </header>
-          <main id="system-content" className={styles.content}>
+          <main id="system-content" className={styles.content} data-full-width={path === "skills" || undefined}>
             <CatalogBoundary>{children}</CatalogBoundary>
           </main>
         </div>

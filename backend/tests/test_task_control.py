@@ -151,6 +151,31 @@ class TaskControlTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.sql('SELECT deadline_at FROM task_runtime WHERE exploration_id=$1',task_id),deadline)
         self.assertEqual(await self.sql("SELECT count(*) FROM exploration_nodes WHERE exploration_id=$1 AND kind='goal'",task_id),1)
 
+    async def test_pause_resumes_intent_with_fresh_worker_run_budget(self):
+        task_id=await self.task()
+        store=Store(self.pool,task_id)
+        intent_id=await store.add_intent('resume from checkpoint')
+        async with TaskOwner(store,initialize=True) as owner:
+            await owner.mark_ready()
+        await self.queue.enqueue(task_id)
+        await self.manager._claim()
+        async with self.pool.acquire() as con:
+            await con.execute("UPDATE exploration_nodes SET state='running',run_started_at=clock_timestamp()-interval '2 hours', "
+                              "run_deadline_at=clock_timestamp()-interval '1 hour' WHERE id=$1",intent_id)
+        paused=await self.queue.control(task_id,'pause')
+        self.assertEqual(paused['execution_state'],'paused')
+        self.assertIsNotNone(await self.sql('SELECT run_deadline_at FROM exploration_nodes WHERE id=$1',intent_id))
+        await self.queue.resume(task_id)
+        self.assertIsNone(await self.sql('SELECT run_deadline_at FROM exploration_nodes WHERE id=$1',intent_id))
+        self.assertIsNone(await self.sql('SELECT run_started_at FROM exploration_nodes WHERE id=$1',intent_id))
+        row=await self.manager._claim()
+        resumed_store=Store(self.pool,task_id)
+        async with TaskOwner(resumed_store,resume=True,admission_token=row['token']):
+            with patch('dream.config.CONFIG',replace(CONFIG,run_timeout_seconds=1200)):
+                claimed=await resumed_store.claim_next('worker')
+        self.assertEqual(claimed['id'],intent_id)
+        self.assertGreater(claimed['run_remaining_seconds'],1190)
+
     async def test_remote_pause_reaches_surviving_process_without_manager_handle(self):
         task_id=await self.task(start=True)
         proc=await self.fixture(await self.manager._claim(),wait=True)

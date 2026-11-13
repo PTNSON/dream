@@ -57,5 +57,8 @@ async def report(task_id:int,request:Request,format:str='json',download:bool=Fal
     if download:headers['Content-Disposition']=f'attachment; filename="report-{task_id}.{format}"'
     return Response(content,media_type='application/json' if format=='json' else 'text/markdown',headers=headers)
 
+@router.get('/tasks/{task_id}/artifacts')
+async def artifacts(task_id:int,request:Request):return await read(request).artifacts(task_id)
+
 @router.get('/tasks/{task_id}/artifacts/{path:path}')
 async def artifact(task_id:int,path:str,request:Request):return FileResponse(await read(request).artifact(task_id,path),filename=path.rsplit('/',1)[-1],headers={'Cache-Control':'no-store'})

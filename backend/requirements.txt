@@ -1,4 +1,6 @@
 langgraph>=0.3.5
+langgraph-prebuilt>=1.1.1
+google-re2>=1.1.20251105
 langchain>=0.3.0
 langchain-core>=0.3.0
 langchain-anthropic>=0.3.0
@@ -12,6 +14,7 @@ mcp==1.26.0
 # Dashboard + authenticated agent configuration and conversation API.
 fastapi>=0.115.0
 uvicorn>=0.32.0
+PyYAML>=6.0
 
 # Optional: only needed when DREAM_WEBSEARCH=1 (web_search tool)
 ddgs>=6.0.0

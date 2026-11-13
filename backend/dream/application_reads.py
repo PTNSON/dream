@@ -1,7 +1,7 @@
 """Complete operator read surfaces, using one consistent snapshot per request."""
 from pathlib import Path
 
-from .graph_reader import GraphReader, GraphNotFound, _ConnectionPool, _limit, _nonnegative, _NODE_FIELDS, _node
+from .graph_reader import GraphReader, GraphNotFound, _ConnectionPool, _cursor_id, _limit, _nonnegative, _NODE_FIELDS, _node
 from .storage import Store
 from .storage.base import validate_id, literal_contains
 from . import report
@@ -13,8 +13,8 @@ class ApplicationReads(GraphReader):
         if agent not in ('planner','worker'):raise ValueError('invalid transcript agent')
         if agent=='worker':validate_id(node_id,'node_id')
         elif node_id is not None:raise ValueError('planner transcript does not take node_id')
-        _nonnegative(after_id,'after_id');_limit(limit,'limit',100)
-        if before_id is not None:_nonnegative(before_id,'before_id')
+        after_id=_cursor_id(after_id,'after_id');_limit(limit,'limit',100)
+        if before_id is not None:before_id=_cursor_id(before_id,'before_id')
         agents=['goals','planner'] if agent=='planner' else ['worker']
         reverse=latest or before_id is not None
         scope='s.exploration_id=$1 AND s.agent=ANY($2::text[]) AND ($3::bigint IS NULL OR s.node_id=$3)'
@@ -57,10 +57,10 @@ class ApplicationReads(GraphReader):
             return self._items(rows,limit,'sessions')
 
     async def session_events(self,task_id,session_id,*,after_id=0,limit=100,before_id=None,latest=False):
-        validate_id(session_id,'session_id');_nonnegative(after_id,'after_id');_limit(limit,'limit',100)
+        validate_id(session_id,'session_id');after_id=_cursor_id(after_id,'after_id');_limit(limit,'limit',100)
         async with self._snapshot(task_id) as con:
             if not await con.fetchval('SELECT EXISTS(SELECT 1 FROM agent_sessions WHERE exploration_id=$1 AND id=$2)',task_id,session_id):raise GraphNotFound('session not found in this task')
-            if before_id is not None:_nonnegative(before_id,'before_id')
+            if before_id is not None:before_id=_cursor_id(before_id,'before_id')
             reverse=latest or before_id is not None
             rows=await con.fetch("SELECT e.id,e.session_id,e.kind,e.run_id,e.parent_run_id,e.name,e.data,e.created_at,CASE WHEN e.kind IN ('tool_start','tool_end','tool_error') THEN COALESCE(e.name,s.name) END AS tool_name FROM agent_events e LEFT JOIN agent_events s ON s.session_id=e.session_id AND s.run_id=e.run_id AND s.kind='tool_start' WHERE e.session_id=$1 AND e.id>$2 AND ($4::bigint IS NULL OR e.id<$4) ORDER BY e.id "+('DESC' if reverse else 'ASC')+" LIMIT $3",session_id,after_id,limit+1,before_id)
             result=self._items(rows,limit,'events')
@@ -153,9 +153,9 @@ class ApplicationReads(GraphReader):
 
     async def nodes(self, task_id, *, kind=None, state=None, severity=None, q='', after_id=0, limit=100, before_id=None, latest=False):
         from .graph_reader import NODE_KINDS,_filters
-        _filters(kind,NODE_KINDS,state,q);_nonnegative(after_id,'after_id');_limit(limit,'limit')
+        _filters(kind,NODE_KINDS,state,q);after_id=_cursor_id(after_id,'after_id');_limit(limit,'limit')
         if severity not in (None,'critical','high','medium','low','info'):raise ValueError('invalid severity')
-        if before_id is not None:_nonnegative(before_id,'before_id')
+        if before_id is not None:before_id=_cursor_id(before_id,'before_id')
         reverse=latest or before_id is not None
         async with self._snapshot(task_id) as con:
             rows=await con.fetch('SELECT '+_NODE_FIELDS+",n.payload->>'severity' AS severity FROM exploration_nodes n WHERE n.exploration_id=$1 AND n.id>$2 "
@@ -226,3 +226,23 @@ class ApplicationReads(GraphReader):
         candidate=(root/path).resolve()
         if not candidate.is_relative_to(root) or not candidate.is_file():raise GraphNotFound('artifact not found in this task')
         return candidate
+
+    async def artifacts(self,task_id,*,limit=500):
+        """Flat workspace listing for the operator file browser; the workdir may not exist yet."""
+        validate_id(task_id,'task_id')
+        async with self._snapshot(task_id):pass
+        from datetime import datetime, timezone
+        from .config import CONFIG
+        base=Path(CONFIG.command_workdir).resolve()
+        root=(base/f'exp{task_id}').resolve()
+        items=[];truncated=False
+        if root.is_dir() and root.is_relative_to(base):
+            for entry in sorted(root.rglob('*')):
+                if len(items)>=limit:truncated=True;break
+                relative=entry.relative_to(root).as_posix()
+                if not relative:continue
+                info=entry.stat()
+                items.append({'path':relative,'is_dir':entry.is_dir(),
+                              'size':None if entry.is_dir() else info.st_size,
+                              'modified_at':datetime.fromtimestamp(info.st_mtime,timezone.utc).isoformat()})
+        return {'task_id':str(task_id),'root':root.name,'items':items,'truncated':truncated}

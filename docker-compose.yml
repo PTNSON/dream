@@ -36,7 +36,7 @@ x-agent-environment: &agent-environment
   DREAM_MAX_TURNS: ${DREAM_MAX_TURNS:-0}
   DREAM_COMPACTION_TOKENS: ${DREAM_COMPACTION_TOKENS:-30000}
   DREAM_DEADLINE: ${DREAM_DEADLINE:-0}
-  DREAM_RUN_TIMEOUT: ${DREAM_RUN_TIMEOUT:-1200}
+  DREAM_RUN_TIMEOUT: ${DREAM_RUN_TIMEOUT:-0}
   DREAM_SETTLE_TURNS: ${DREAM_SETTLE_TURNS:-8}
   DREAM_PLANNER_TIMEOUT: ${DREAM_PLANNER_TIMEOUT:-0}
   DREAM_SETTLE_TIMEOUT: ${DREAM_SETTLE_TIMEOUT:-60}
@@ -92,6 +92,7 @@ services:
     volumes:
       - runtime-config:/run/dream:ro
       - ./out:/app/out
+      - ./backend/skills:/app/skills
       - ./dream-work:/app/dream-work
       - ./dream-proxy:/app/dream-proxy
     healthcheck:

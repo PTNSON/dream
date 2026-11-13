@@ -9,7 +9,7 @@ import { StopIcon } from "@phosphor-icons/react/dist/csr/Stop";
 import { ArrowClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowClockwise";
 import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import { taskRequest, useTaskResource } from "@/lib/task-client";
-import { taskActions, taskState, type Task } from "@/lib/task-types";
+import { dateTime, taskActions, taskState, type Task } from "@/lib/task-types";
 import { TaskShell } from "./task-shell";
 import {
   TaskButton,
@@ -176,6 +176,12 @@ export function TaskDetail({ id }: { id: string }) {
             ))}
         </div>
       </div>
+      {task && taskState(task) === "paused" && task.deadline_at && (
+        <p className={styles.help}>
+          Task deadline: {dateTime(task.deadline_at)}. Time spent paused counts
+          toward the deadline. Resuming after it expires records a timeout.
+        </p>
+      )}
       <TaskError message={resource.error} />
       {resource.error && resource.data && (
         <p className={styles.help}>

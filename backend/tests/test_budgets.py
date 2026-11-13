@@ -16,6 +16,7 @@ from dream.agent_runtime import RuntimeAgent
 class BudgetValidationTests(unittest.TestCase):
     def test_zero_is_valid_but_negative_or_nonfinite_limits_are_not(self):
         replace(CONFIG, deadline_seconds=0, planner_timeout_seconds=0, run_timeout_seconds=0, max_turns=0)
+        self.assertEqual(AgentConfig(name='Worker').run_seconds, 0)
         AgentConfig(name='Planner', run_seconds=0, max_turns=0)
         for name in ('deadline_seconds', 'planner_timeout_seconds', 'run_timeout_seconds'):
             for value in (-1, float('nan'), float('inf')):
@@ -38,6 +39,7 @@ class BudgetValidationTests(unittest.TestCase):
 class RuntimeBudgetTests(unittest.IsolatedAsyncioTestCase):
     async def test_unlimited_registry_run_executes_instead_of_instant_timeout(self):
         agent = RuntimeAgent.__new__(RuntimeAgent)
+        agent.browser_context = None
         agent.settings = AsyncMock(return_value={'run_seconds': 0, 'max_turns': 0})
         graph = AsyncMock()
         graph.ainvoke.return_value = {'messages': ['finished']}
@@ -48,6 +50,7 @@ class RuntimeBudgetTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_finite_registry_timeout_still_cancels_an_inflight_run(self):
         agent = RuntimeAgent.__new__(RuntimeAgent)
+        agent.browser_context = None
         agent.settings = AsyncMock(return_value={'run_seconds': 0.03, 'max_turns': 20})
         cancelled = asyncio.Event()
         async def hang(*args, **kwargs):

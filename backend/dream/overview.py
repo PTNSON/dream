@@ -78,6 +78,10 @@ class OverviewReads:
             profiles = await con.fetch('SELECT key,name,model FROM registry_profiles WHERE enabled ORDER BY key')
             worker_model = await con.fetchval("""SELECT p.model FROM registry_agents a
                 JOIN registry_profiles p ON p.key=a.profile_key WHERE a.key='worker' AND a.enabled AND p.enabled""")
+            pending_approvals = await con.fetchval("""
+                SELECT count(*) FROM intercept_approvals WHERE status='pending' AND live_until > now()
+                    AND (deadline IS NULL OR deadline > now())
+            """)
             trend = [dict(row) for row in await con.fetch("""
                 WITH clock AS (SELECT timezone('Asia/Ho_Chi_Minh',now())::date AS today),
                 days AS (SELECT generate_series(today-($1::int-1),today,'1 day')::date AS day FROM clock),
@@ -123,6 +127,6 @@ class OverviewReads:
                 'profile_count': len(profiles), 'profiles_configured': bool(profiles),
                 'traffic_capture_configured': CONFIG.proxy_enabled,
                 'default_model': worker_model or CONFIG.model,
-                'approvals_available': False, 'pending_approvals': None,
+                'approvals_available': True, 'pending_approvals': pending_approvals,
             },
         }

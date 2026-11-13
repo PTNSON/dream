@@ -397,7 +397,7 @@ CREATE TABLE IF NOT EXISTS registry_agents (
     builtin BOOLEAN NOT NULL DEFAULT false, enabled BOOLEAN NOT NULL DEFAULT true,
     profile_key TEXT REFERENCES registry_profiles(key),
     max_turns INT NOT NULL DEFAULT 0 CHECK (max_turns BETWEEN 0 AND 1000),
-    run_seconds INT NOT NULL DEFAULT 1200 CHECK (run_seconds BETWEEN 0 AND 86400),
+    run_seconds INT NOT NULL DEFAULT 0 CHECK (run_seconds BETWEEN 0 AND 86400),
     max_parallel INT NOT NULL DEFAULT 1 CHECK (max_parallel BETWEEN 1 AND 20)
 );
 ALTER TABLE registry_agents DROP CONSTRAINT IF EXISTS registry_agents_role_check;
@@ -405,7 +405,7 @@ ALTER TABLE registry_agents ADD CONSTRAINT registry_agents_role_check
     CHECK (role IN ('goals','planner','worker','reporter','retester','custom','mainagent'));
 -- Zero disables an optional run/step limit. Preserve all existing configured values.
 ALTER TABLE registry_agents ALTER COLUMN max_turns SET DEFAULT 0;
-ALTER TABLE registry_agents ALTER COLUMN run_seconds SET DEFAULT 1200;
+ALTER TABLE registry_agents ALTER COLUMN run_seconds SET DEFAULT 0;
 ALTER TABLE registry_agents DROP CONSTRAINT IF EXISTS registry_agents_max_turns_check;
 ALTER TABLE registry_agents ADD CONSTRAINT registry_agents_max_turns_check CHECK (max_turns BETWEEN 0 AND 1000);
 ALTER TABLE registry_agents DROP CONSTRAINT IF EXISTS registry_agents_run_seconds_check;
@@ -635,3 +635,81 @@ BEGIN
         EXECUTE format('CREATE TRIGGER dream_ui_outbox AFTER INSERT OR UPDATE OR DELETE ON %I FOR EACH ROW EXECUTE FUNCTION dream_ui_event()',name);
     END LOOP;
 END $$;
+
+CREATE TABLE IF NOT EXISTS intercept_rules (
+    id BIGSERIAL PRIMARY KEY,
+    name TEXT NOT NULL,
+    enabled BOOLEAN NOT NULL DEFAULT true,
+    priority INTEGER NOT NULL DEFAULT 0,
+    match_target TEXT NOT NULL CHECK (match_target IN ('tool_name', 'tool_input')),
+    match_type TEXT NOT NULL CHECK (match_type IN ('string', 'regex')),
+    pattern TEXT NOT NULL,
+    action TEXT NOT NULL CHECK (action IN ('allow', 'deny', 'ask')),
+    message TEXT NOT NULL DEFAULT '',
+    timeout_enabled BOOLEAN NOT NULL DEFAULT true,
+    timeout_seconds INTEGER NOT NULL DEFAULT 60 CHECK (timeout_seconds BETWEEN 1 AND 86400),
+    timeout_action TEXT NOT NULL DEFAULT 'deny' CHECK (timeout_action IN ('allow', 'deny'))
+);
+
+CREATE INDEX IF NOT EXISTS intercept_rules_enabled_order
+    ON intercept_rules (priority DESC, id) WHERE enabled;
+
+CREATE TABLE IF NOT EXISTS intercept_approvals (
+    id BIGSERIAL PRIMARY KEY,
+    rule_id BIGINT REFERENCES intercept_rules(id) ON DELETE SET NULL,
+    rule_name TEXT NOT NULL,
+    task_id BIGINT REFERENCES explorations(id) ON DELETE SET NULL,
+    agent TEXT NOT NULL,
+    tool_name TEXT NOT NULL,
+    tool_input TEXT NOT NULL,
+    message TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'allowed', 'denied', 'timeout', 'cancelled')),
+    effective_action TEXT CHECK (effective_action IN ('allow', 'deny')),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    decided_at TIMESTAMPTZ,
+    deadline TIMESTAMPTZ,
+    live_until TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS intercept_approvals_pending
+    ON intercept_approvals (live_until, id) WHERE status = 'pending';
+
+ALTER TABLE intercept_approvals ADD COLUMN IF NOT EXISTS tool_result TEXT;
+ALTER TABLE intercept_approvals ADD COLUMN IF NOT EXISTS tool_result_status TEXT;
+ALTER TABLE intercept_approvals ADD COLUMN IF NOT EXISTS rule_snapshot JSONB;
+
+CREATE TABLE IF NOT EXISTS system_governance (
+    singleton BOOLEAN PRIMARY KEY DEFAULT true CHECK (singleton),
+    intercept_tools TEXT[],
+    notifications_enabled BOOLEAN NOT NULL DEFAULT true
+);
+
+CREATE TABLE IF NOT EXISTS asset_block_rules (
+    id BIGSERIAL PRIMARY KEY,
+    enabled BOOLEAN NOT NULL DEFAULT true,
+    kind TEXT NOT NULL CHECK (kind IN (
+        'exact_domain', 'exact_ip', 'exact_url', 'fuzzy_domain', 'fuzzy_ip', 'fuzzy_url', 'cidr'
+    )),
+    pattern TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS notification_deliveries (
+    id BIGINT PRIMARY KEY REFERENCES registry_events(id) ON DELETE CASCADE,
+    delivered_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+
+CREATE OR REPLACE FUNCTION dream_deliver_in_app() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.event IN ('finding.created', 'task.completed', 'task.timeout')
+       AND COALESCE((SELECT notifications_enabled FROM system_governance WHERE singleton), true)
+    THEN
+        INSERT INTO notification_deliveries(id) VALUES(NEW.id) ON CONFLICT DO NOTHING;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS dream_in_app_delivery ON registry_events;
+CREATE TRIGGER dream_in_app_delivery AFTER INSERT ON registry_events
+    FOR EACH ROW EXECUTE FUNCTION dream_deliver_in_app();

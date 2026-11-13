@@ -142,6 +142,13 @@ class TaskQueue:
             state = await con.fetchval('SELECT state FROM task_executions WHERE exploration_id=$1 FOR UPDATE', task_id)
             if state != 'paused':
                 raise TaskControlConflict('only an acknowledged paused task can be resumed')
+            # A user Pause starts a fresh Worker run on Resume, but the
+            # transcript and task-level deadline remain durable. Crash recovery
+            # through Start still keeps the original intent clock.
+            await con.execute(
+                "UPDATE exploration_nodes SET run_started_at=NULL,run_deadline_at=NULL "
+                "WHERE exploration_id=$1 AND kind='intent' AND state='open' "
+                "AND payload->>'_resume_pending'='true'", task_id)
             await self._enqueue(con, task_id, workers, resume_paused=True)
         return await self.detail(task_id)
 

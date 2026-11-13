@@ -6,7 +6,7 @@ import { NextRequest, NextResponse } from "next/server";
 const headers = { "Cache-Control": "no-store" };
 const id = "[1-9][0-9]{0,18}";
 const getPaths = new RegExp(
-  `^${id}/(?:execution|summary|graph|nodes|history|agent-history|sessions|report|jobs|jobs/${id}|asset-graph|assets/${id}(?:/neighbors|/references)?|chat/conversations|chat/status|nodes/${id}|sessions/${id}/events|findings/${id}/(?:evidence(?:/${id})?|retests)|chat/conversations/${id}/messages)$`,
+  `^${id}/(?:execution|summary|graph|nodes|history|agent-history|sessions|report|jobs|jobs/${id}|asset-graph|assets/${id}(?:/neighbors|/references)?|chat/conversations|chat/status|nodes/${id}|sessions/${id}/events|traffic(?:/${id})?|artifacts(?:/.+)?|findings/${id}/(?:evidence(?:/${id})?|retests)|chat/conversations/${id}/messages)$`,
 );
 const postPaths = new RegExp(
   `^${id}/(?:start|pause|resume|stop|report-jobs|chat/conversations|chat/messages|chat/stop|findings/${id}/(?:report|retests))$`,
@@ -107,6 +107,7 @@ export async function proxyTask(request: NextRequest, parts: string[]) {
           "node_id",
           "before_id",
           "latest",
+          "method",
         ].includes(key)
       )
         url.searchParams.set(key, value);

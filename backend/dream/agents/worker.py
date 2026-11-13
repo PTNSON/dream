@@ -43,7 +43,7 @@ def build_worker_agent(
         + domain_tools
     )
     return configured_agent(store, 'worker', system_prompt, tool_set, get_model,
-        browser_context={'intent_id': intent_id, 'workdir': workdir},
+        browser_context={'intent_id': intent_id, 'workdir': workdir}, workdir=workdir,
         checkpointer=get_checkpointer(store),
         pre_model_hook=make_pre_model_hook(drain_steer,
             store=store if issubclass(type(store), Store) else None, intent_id=intent_id),

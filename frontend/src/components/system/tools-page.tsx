@@ -3,7 +3,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { toast } from "sonner";
 import { HammerIcon } from "@phosphor-icons/react/dist/csr/Hammer";
-import { useSystem } from "./system-context";
+import { useSystem, useUsageStats } from "./system-context";
 import { systemRequest } from "@/lib/system-client";
 import {
   PageHeading,
@@ -23,6 +23,7 @@ import { Card } from "../ui/card";
 import styles from "./system.module.css";
 export function ToolsPage() {
   const { data, loading, reload } = useSystem();
+  const { stats, reload: reloadStats } = useUsageStats();
   const { tools, agents } = data!;
   const [query, setQuery] = useState(""),
     [role, setRole] = useState("all"),
@@ -60,7 +61,13 @@ export function ToolsPage() {
         title="Tool"
         description="Inspect built-in tools, their parameters and the agent roles allowed to use them."
       >
-        <Refresh onClick={() => void reload()} busy={loading} />
+        <Refresh
+          onClick={() => {
+            void reload();
+            void reloadStats();
+          }}
+          busy={loading}
+        />
       </PageHeading>
       <div className={styles.toolbar}>
         <Input
@@ -94,39 +101,43 @@ export function ToolsPage() {
       {filtered.length ? (
         <>
           <div className={styles.grid}>
-            {filtered.slice(current * 18, (current + 1) * 18).map((t) => (
-              <Card className={styles.card} key={t.name}>
-                <button
-                  className={styles.cardMain}
-                  onClick={() => setSelected(t.name)}
-                >
-                  <div className={styles.cardTop}>
-                    <HammerIcon size={19} className={styles.cardIcon} />
-                    <div className={`${styles.cardName} ${styles.mono}`}>
-                      {t.name}
+            {filtered.slice(current * 18, (current + 1) * 18).map((t) => {
+              const usage = stats?.tools.find((u) => u.name === t.name);
+              return (
+                <Card className={styles.card} key={t.name}>
+                  <button
+                    className={styles.cardMain}
+                    onClick={() => setSelected(t.name)}
+                  >
+                    <div className={styles.cardTop}>
+                      <HammerIcon size={19} className={styles.cardIcon} />
+                      <div className={`${styles.cardName} ${styles.mono}`}>
+                        {t.name}
+                      </div>
                     </div>
-                  </div>
-                  <p className={styles.cardDescription}>{t.description}</p>
-                  <div className={styles.cardMeta} style={{ marginTop: 14 }}>
-                    {t.roles.map((r) => (
-                      <Tag key={r}>{r}</Tag>
-                    ))}
-                  </div>
-                </button>
-                <footer className={styles.cardFooter}>
-                  <span className={styles.muted}>
-                    {agents.filter((a) => a.tools.includes(t.name)).length}{" "}
-                    agents assigned
-                  </span>
-                  <Toggle
-                    checked={t.enabled}
-                    onChange={(v) => void toggle(t.name, v)}
-                    label={`Enable ${t.name}`}
-                    disabled={!!busy}
-                  />
-                </footer>
-              </Card>
-            ))}
+                    <p className={styles.cardDescription}>{t.description}</p>
+                    <div className={styles.cardMeta} style={{ marginTop: 14 }}>
+                      {t.roles.map((r) => (
+                        <Tag key={r}>{r}</Tag>
+                      ))}
+                    </div>
+                  </button>
+                  <footer className={styles.cardFooter}>
+                    <span className={styles.muted}>
+                      <b>{usage?.calls ?? 0}</b> calls ·{" "}
+                      {agents.filter((a) => a.tools.includes(t.name)).length}{" "}
+                      agents assigned
+                    </span>
+                    <Toggle
+                      checked={t.enabled}
+                      onChange={(v) => void toggle(t.name, v)}
+                      label={`Enable ${t.name}`}
+                      disabled={!!busy}
+                    />
+                  </footer>
+                </Card>
+              );
+            })}
           </div>
           <div
             className={styles.tableFooter}
@@ -166,6 +177,25 @@ export function ToolsPage() {
               style={{ margin: "0 0 20px", lineHeight: 1.8, color: "#5d6b75" }}
             >
               {tool.description}
+            </p>
+            <p className={styles.muted} style={{ marginTop: -12 }}>
+              <b>
+                {stats?.tools.find((u) => u.name === tool.name)?.calls ?? 0}
+              </b>{" "}
+              total calls · Last call{" "}
+              {(() => {
+                const last =
+                  stats?.tools.find((u) => u.name === tool.name)?.last_call ??
+                  null;
+                return last
+                  ? new Date(last).toLocaleString([], {
+                      month: "2-digit",
+                      day: "2-digit",
+                      hour: "numeric",
+                      minute: "2-digit",
+                    })
+                  : "—";
+              })()}
             </p>
             <ToggleRow
               checked={tool.enabled}

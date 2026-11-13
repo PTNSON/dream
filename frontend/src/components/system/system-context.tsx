@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { systemRequest } from "@/lib/system-client";
-import type { SystemCatalog } from "@/lib/system-types";
+import type { SystemCatalog, UsageStats } from "@/lib/system-types";
 const Context = createContext<{
   data: SystemCatalog | null;
   error: string | null;
@@ -52,4 +52,20 @@ export function useSystem() {
   const value = useContext(Context);
   if (!value) throw new Error("System provider is missing");
   return value;
+}
+export function useUsageStats() {
+  const [stats, setStats] = useState<UsageStats | null>(null),
+    [error, setError] = useState<string | null>(null);
+  const reload = useCallback(async () => {
+    try {
+      setStats(await systemRequest<UsageStats>("stats"));
+      setError(null);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }, []);
+  useEffect(() => {
+    void reload();
+  }, [reload]);
+  return { stats, error, reload };
 }

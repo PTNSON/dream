@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { NextRequest } from "next/server";
 import { proxySystem, systemBackendPath } from "../src/lib/server/system-proxy";
 
-test("System bridge exposes only registry operations", () => {
+test("System bridge exposes allowlisted management operations", () => {
   for (const [path, method, target] of [
     ["catalog", "GET", "/api/system/catalog"],
     ["agents/worker", "GET", "/api/agents/worker"],
@@ -15,7 +15,21 @@ test("System bridge exposes only registry operations", () => {
     ["profiles/example", "DELETE", "/api/profiles/example"],
     ["mcp/browser/discover", "POST", "/api/mcp/browser/discover"],
     ["skills/playwright-cli/file", "GET", "/api/skills/playwright-cli/file"],
+    ["skills/playwright-cli/file", "PUT", "/api/skills/playwright-cli/file"],
+    ["skills/playwright-cli/file", "DELETE", "/api/skills/playwright-cli/file"],
+    ["skills/playwright-cli/directory", "POST", "/api/skills/playwright-cli/directory"],
+    ["skills/playwright-cli/visibility", "PUT", "/api/skills/playwright-cli/visibility"],
+    ["skills/playwright-cli/usage", "GET", "/api/skills/playwright-cli/usage"],
+    ["skills/upload", "POST", "/api/skills/upload"],
     ["tools/http_request", "PATCH", "/api/tools/http_request"],
+    ["intercept/rules", "GET", "/api/intercept/rules"],
+    ["intercept/rules", "POST", "/api/intercept/rules"],
+    ["intercept/rules/1", "PUT", "/api/intercept/rules/1"],
+    ["intercept/rules/1", "PATCH", "/api/intercept/rules/1"],
+    ["intercept/rules/1", "DELETE", "/api/intercept/rules/1"],
+    ["intercept/approvals", "GET", "/api/intercept/approvals"],
+    ["intercept/approvals/2", "GET", "/api/intercept/approvals/2"],
+    ["intercept/approvals/2/decide", "POST", "/api/intercept/approvals/2/decide"],
     [
       "agents/example/triggers/9007199254740993",
       "DELETE",
@@ -26,9 +40,11 @@ test("System bridge exposes only registry operations", () => {
   for (const [path, method] of [
     ["../profiles", "PUT"],
     ["tasks/1/start", "POST"],
-    ["skills/playwright-cli/file", "PUT"],
+    ["skills/playwright-cli/directory", "PUT"],
     ["agents/worker/reset", "POST"],
     ["catalog", "POST"],
+    ["intercept/approvals/2/decide", "GET"],
+    ["intercept/rules/9223372036854775808", "PUT"],
     ["agents/example/triggers/9223372036854775808", "DELETE"],
   ])
     assert.equal(systemBackendPath(path.split("/"), method), null);
@@ -38,17 +54,19 @@ test("System bridge keeps auth server-side and rejects cross-origin writes", asy
   const savedUrl = process.env.DREAM_API_URL,
     savedToken = process.env.DREAM_API_TOKEN;
   let received = { url: "", method: "", authorization: "", body: "" },
+    receivedBytes = Buffer.alloc(0),
     requests = 0,
     status = 200;
   const server = createServer(async (req, res) => {
     requests++;
-    let body = "";
-    for await (const chunk of req) body += chunk;
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk);
+    receivedBytes = Buffer.concat(chunks);
     received = {
       url: req.url!,
       method: req.method!,
       authorization: req.headers.authorization ?? "",
-      body,
+      body: receivedBytes.toString(),
     };
     res.writeHead(status, { "Content-Type": "application/json" });
     res.end(
@@ -102,6 +120,22 @@ test("System bridge keeps auth server-side and rejects cross-origin writes", asy
         received.url,
         "/api/skills/playwright-cli/file?path=references%2Ftracing.md",
       );
+      await proxySystem(
+        req("skills/playwright-cli/file?path=docs%2Fsample.md&overwrite=true", "DELETE"),
+        ["skills", "playwright-cli", "file"],
+      );
+      assert.equal(received.url, "/api/skills/playwright-cli/file?path=docs%2Fsample.md");
+    });
+    await t.test("archive upload preserves bytes and only forwards upload options", async () => {
+      const body = Uint8Array.from([80, 75, 3, 4, 0, 128, 255]);
+      const upload = new NextRequest(
+        "http://localhost:8386/api/system/skills/upload?filename=example&overwrite=true&token=ignored",
+        { method: "POST", body, headers: { "Content-Type": "application/zip" } },
+      );
+      const response = await proxySystem(upload, ["skills", "upload"]);
+      assert.equal(response.status, 200);
+      assert.equal(received.url, "/api/skills/upload?filename=example&overwrite=true");
+      assert.deepEqual(receivedBytes, Buffer.from(body));
     });
     await t.test(
       "cross-site and invalid requests never reach backend",

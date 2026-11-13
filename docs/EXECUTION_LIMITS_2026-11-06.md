@@ -1,5 +1,14 @@
 # Execution limits aligned with Weaver — 2026-11-06
 
+Update 2026-11-13: the default Worker run limit is now 0 (unlimited).
+The earlier 1200-second live verification below records the 2026-11-06 state.
+The local `.env` also sets the whole-task deadline to 0. Existing task deadlines
+already saved in PostgreSQL remain explicit task budgets.
+On the next database startup, a one-time registry migration clears run and step
+limits from existing builtin agents. It does not reset later operator changes.
+This unlimited Worker default is a deliberate difference from Weaver, whose builtin
+Worker defaults to 1200 seconds per run; Weaver also accepts 0 for unlimited runs.
+
 The local API was still launched with smoke-test overrides: a 300-second whole-task
 deadline, 120-second agent runs, 32 steps and reduced model output/retries. All six
 builtin registry rows had also been seeded with 32/120. Editing only `.env` could
@@ -24,7 +33,7 @@ Dream now defaults to:
 | `DREAM_DEADLINE` | 0 | No automatic whole-task deadline |
 | `DREAM_MAX_TURNS` | 0 | No configured agent step cutoff |
 | `DREAM_PLANNER_TIMEOUT` | 0 | No independent Planner cutoff |
-| `DREAM_RUN_TIMEOUT` | 1200 | Worker intent run limit, followed by settlement |
+| `DREAM_RUN_TIMEOUT` | 0 | No default Worker intent run limit |
 | `DREAM_STAGNATION_ROUNDS` | 0 | No automatic stop after four idle rounds |
 | `DREAM_SETTLE_TIMEOUT` | 60 | Finite task wrap-up when explicitly timed out |
 

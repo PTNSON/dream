@@ -32,7 +32,7 @@ class AgentConfig(Input):
     enabled: StrictBool = True
     profile_key: str | None = Field(default=None, pattern=KEY)
     max_turns: StrictInt = Field(default=0, ge=0, le=1000)
-    run_seconds: StrictInt = Field(default=1200, ge=0, le=86400)
+    run_seconds: StrictInt = Field(default=0, ge=0, le=86400)
     max_parallel: StrictInt = Field(default=1, ge=1, le=20)
 
 
@@ -122,6 +122,14 @@ class Registry:
             await self._upgrade_planner_completion(con)
             from .browser_runtime import seed_browser
             await seed_browser(con)
+            async with con.transaction():
+                await con.execute("SELECT pg_advisory_xact_lock(hashtextextended('dream-registry-seed',0))")
+                first = await con.fetchval(
+                    "INSERT INTO registry_seed_flags(key) VALUES('unlimited-run-default-v1') "
+                    "ON CONFLICT DO NOTHING RETURNING key")
+                if first:
+                    await con.execute("UPDATE registry_agents SET run_seconds=0,max_turns=0 "
+                                      "WHERE builtin AND (run_seconds<>0 OR max_turns<>0)")
             if await con.fetchval("SELECT EXISTS(SELECT 1 FROM registry_seed_flags WHERE key='agents-v1') AND EXISTS(SELECT 1 FROM registry_agents WHERE key='mainagent')"):
                 return
             async with con.transaction():

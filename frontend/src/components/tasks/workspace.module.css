@@ -1177,9 +1177,10 @@
 }
 .referenceRow > strong {
   font-weight: 550;
+  transition: color .15s ease;
 }
 .referenceRow:hover > strong {
-  text-decoration: underline;
+  color: #1a5fb4;
 }
 .broadcast {
   padding: 18px 20px;
@@ -1241,10 +1242,10 @@
     sans-serif;
   cursor: pointer;
   overflow-wrap: anywhere;
+  transition: color .15s ease;
 }
 .broadcastText:hover {
-  text-decoration: underline;
-  text-underline-offset: 3px;
+  color: #1a5fb4;
 }
 .assetLink {
   display: block;
@@ -1259,9 +1260,10 @@
   font-weight: 550;
   cursor: pointer;
   overflow-wrap: anywhere;
+  transition: color .15s ease;
 }
 .assetLink:hover {
-  text-decoration: underline;
+  color: #1a5fb4;
 }
 .assetLink small {
   display: block;

@@ -90,6 +90,12 @@ from .task_chat import router as task_chat_router
 app.include_router(task_chat_router)
 from .overview import router as overview_router
 app.include_router(overview_router)
+from .interception import router as interception_router
+app.include_router(interception_router)
+from .governance import router as governance_router
+app.include_router(governance_router)
+from .findings import router as findings_router
+app.include_router(findings_router)
 app.add_exception_handler(ValueError, conflict_handler)
 app.add_exception_handler(TaskBusy, conflict_handler)
 app.add_exception_handler(asyncpg.PostgresError, conflict_handler)

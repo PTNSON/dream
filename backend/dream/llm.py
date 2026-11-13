@@ -21,6 +21,7 @@ from .config import CONFIG
 
 _model = None
 _profile_models = {}
+_compaction_model = None
 
 
 def get_profile_model(profile):
@@ -60,3 +61,18 @@ def get_model():
             kw["model_kwargs"] = {"reasoning_effort": CONFIG.reasoning_effort}
         _model = init_chat_model(CONFIG.model, **kw)
     return _model
+
+
+def get_compaction_model():
+    """Model for cold-graph compression (ScopeWeaver compaction.go §4): same provider/model
+    the agent runs on, but a pure summarization step — output capped at 1500 tokens and
+    thinking disabled (reasoning_effort omitted) so it stays cheap."""
+    global _compaction_model
+    if _compaction_model is None:
+        kw: dict = {"max_retries": CONFIG.model_retries, "max_tokens": 1500}
+        if CONFIG.llm_base_url:
+            kw["base_url"] = CONFIG.llm_base_url
+        if CONFIG.llm_api_key:
+            kw["api_key"] = CONFIG.llm_api_key
+        _compaction_model = init_chat_model(CONFIG.model, **kw)
+    return _compaction_model

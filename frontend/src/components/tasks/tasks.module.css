@@ -32,9 +32,10 @@
 .topbar a {
   color: #28323b;
   text-decoration: none;
+  transition: color .15s ease;
 }
 .topbar a:hover {
-  text-decoration: underline;
+  color: #1a5fb4;
 }
 .skip {
   position: fixed;
@@ -91,13 +92,21 @@
 }
 .back:hover {
   color: #20262b;
-  text-decoration: underline;
+}
+.back > svg {
+  transition: transform .15s ease;
+}
+.back:hover > svg {
+  transform: translateX(-2px);
 }
 .download {
   color: #28323b;
   font-size: 12px;
-  text-decoration: underline;
-  text-underline-offset: 3px;
+  text-decoration: none;
+  transition: color .15s ease;
+}
+.download:hover {
+  color: #1a5fb4;
 }
 .actions {
   display: flex;
@@ -176,10 +185,10 @@
   text-decoration: none;
   white-space: normal;
   overflow-wrap: anywhere;
+  transition: color .15s ease;
 }
 .taskLink:hover {
-  text-decoration: underline;
-  text-underline-offset: 3px;
+  color: #1a5fb4;
 }
 .taskDescription {
   display: -webkit-box;
@@ -263,12 +272,13 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 1px 7px;
-  border: 1px solid #c2c8ce;
-  border-radius: 5px;
+  padding: 1px 8px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: #f1f2f3;
   color: #414b55;
   font-size: 11px;
-  font-weight: 500;
+  font-weight: 600;
   line-height: 19px;
   white-space: nowrap;
 }
@@ -283,20 +293,23 @@
 .status[data-state="completed"],
 .status[data-state="achieved"] {
   color: #08744f;
-  border-color: #168458;
+  background: #e8f5ef;
+  border-color: #c3e5d6;
 }
 .status[data-state="queued"],
 .status[data-state="paused"],
 .status[data-state="pausing"],
 .status[data-state="stopping"] {
   color: #946000;
-  border-color: #b77b13;
+  background: #fdf3e0;
+  border-color: #ecd9a8;
 }
 .status[data-state="failed"],
 .status[data-state="timeout"],
 .status[data-state="interrupted"] {
   color: #ad2929;
-  border-color: #bf3434;
+  background: #fdeeee;
+  border-color: #f2caca;
 }
 .status[data-state="running"] {
   background: #16815c;
@@ -623,15 +636,6 @@
 }
 .item button {
   flex-shrink: 0;
-}
-.severity {
-  display: inline-flex;
-  padding: 1px 7px;
-  border: 1px solid currentColor;
-  border-radius: 5px;
-  font-size: 11px;
-  text-transform: capitalize;
-  white-space: nowrap;
 }
 .progress {
   display: flex;

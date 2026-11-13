@@ -14,6 +14,7 @@ venv/
 dream-work/
 dream-proxy/
 out/*.jsonl
+out/report-*.md
 out/.*.jsonl.*.tmp
 out/verification/
 backend/browser/node_modules/

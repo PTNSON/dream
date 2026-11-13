@@ -12,6 +12,7 @@ from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage, Tool
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 
 from .config import CONFIG
+from .message_history import complete_invalid_tool_calls
 
 log = logging.getLogger('dream.recovery')
 _current = ContextVar('dream_task_owner', default=None)
@@ -55,7 +56,7 @@ def worker_resume_input(messages):
     result. Historical checkpoints/operator logs remain untouched.
     A fresh graph input starts at the model hook instead of replaying pending tools.
     """
-    messages = list(messages)
+    messages = complete_invalid_tool_calls(messages)
     while messages:
         index = len(messages) - 1
         while index >= 0 and isinstance(messages[index], ToolMessage):
@@ -63,6 +64,7 @@ def worker_resume_input(messages):
         if index < 0 or not isinstance(messages[index], AIMessage) or not messages[index].tool_calls:
             break
         calls = {call['id'] for call in messages[index].tool_calls}
+        calls.update(call['id'] for call in messages[index].invalid_tool_calls if call.get('id'))
         results = {message.tool_call_id for message in messages[index + 1:]}
         if calls.issubset(results):
             break

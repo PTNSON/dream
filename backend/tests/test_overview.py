@@ -157,7 +157,8 @@ class OverviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sum(row['input_tokens'] for row in usage['daily']),140)
         task = next(row for row in result['recent_tasks'] if row['id']==str(running))
         self.assertEqual((task['goals_met'],task['goals_total'],task['in_flight']),(1,2,1))
-        self.assertFalse(result['system']['approvals_available'])
+        self.assertTrue(result['system']['approvals_available'])
+        self.assertEqual(result['system']['pending_approvals'], 0)
 
 
 if __name__ == '__main__':

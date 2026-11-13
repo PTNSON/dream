@@ -7,8 +7,45 @@ from __future__ import annotations
 
 from typing import Optional
 
+from ..config import CONFIG
 from ..execution import actions_allowed, require_actions
 from .base import literal_contains, scrub, validate_id
+
+
+# Overview text budget (ScopeWeaver graphOverviewData): the snapshot carries summaries +
+# IDs, not full payloads. Long string fields are capped per-field and the whole snapshot
+# shares one total budget; node_detail still returns the full payload on demand.
+_OVERVIEW_SUMMARY_CAP = 800
+_OVERVIEW_FIELD_CAP = 400
+
+
+class _TextBudget:
+    """Shared character budget across one overview; records whether anything was cut."""
+
+    def __init__(self, total: int):
+        self.remaining = max(0, total)
+        self.truncated = False
+
+    def take(self, text: str, cap: int) -> str:
+        n = min(len(text), cap, self.remaining)
+        if n < len(text):
+            self.truncated = True
+        self.remaining -= n
+        return text[:n] + ("…" if n < len(text) else "")
+
+
+def _slim_payload(payload, budget: _TextBudget):
+    """Cap long string fields from the shared budget; keep IDs/counts/lists intact."""
+    if not isinstance(payload, dict):
+        return payload
+    slim = {}
+    for key, value in payload.items():
+        if isinstance(value, str):
+            cap = _OVERVIEW_SUMMARY_CAP if key in ("summary", "title") else _OVERVIEW_FIELD_CAP
+            slim[key] = budget.take(value, cap)
+        else:
+            slim[key] = value
+    return slim
 
 
 class ExplorationMixin:
@@ -433,15 +470,22 @@ class ExplorationMixin:
                 "ORDER BY n.id DESC LIMIT 20", self.exp_id)]
             context_nodes = open_intents + running + recent_done + recent_facts
             lineage = await self._lineage(con, [n["id"] for n in context_nodes])
+            budget = _TextBudget(CONFIG.overview_text_budget)
             for node in context_nodes:
                 node.update(lineage[node["id"]])
+                node["payload"] = _slim_payload(node["payload"], budget)
                 node["summary"] = (node["payload"] or {}).get("summary", "")
             for fact in recent_facts:
                 fact["confidence"] = (fact["payload"] or {}).get("confidence", "")
+            for hint in operator_hints:
+                hint["payload"] = _slim_payload(hint["payload"], budget)
             digests = [{"id": r["id"], **r["payload"]} for r in await con.fetch(
                 "SELECT id, payload FROM exploration_nodes "
                 "WHERE exploration_id=$1 AND kind='digest' AND state='active' "
                 "ORDER BY id DESC LIMIT 20", self.exp_id)]
+            for d in digests:
+                if isinstance(d.get("summary"), str):
+                    d["summary"] = budget.take(d["summary"], _OVERVIEW_SUMMARY_CAP)
             findings_total = await con.fetchval(
                 "SELECT count(*) FROM exploration_nodes "
                 "WHERE exploration_id=$1 AND kind='finding'", self.exp_id)
@@ -462,6 +506,7 @@ class ExplorationMixin:
             "findings_total": findings_total, "assets_total": assets_total,
             "coverage": cov,
             "frontier_open": counts.get("intent", {}).get("open", 0),
+            "overview_truncated": budget.truncated,
         }
 
     async def _coverage(self, con) -> dict:

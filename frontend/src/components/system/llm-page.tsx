@@ -86,8 +86,8 @@ export function LLMPage() {
             <p>Used when an agent has no model profile assigned.</p>
           </div>
           <div className={styles.actions}>
-            <Tag>Default</Tag>
-            <Tag>
+            <Tag tone="blue">Default</Tag>
+            <Tag tone={runtime.credential_configured ? "green" : "amber"}>
               {runtime.credential_configured
                 ? "Credential configured"
                 : "Credential not detected"}
@@ -179,11 +179,11 @@ export function LLMPage() {
                 header: "Credential",
                 cell: ({ row }) => (
                   <>
-                    <span>
+                    <Tag tone={row.original.credential_configured ? "green" : "amber"}>
                       {row.original.credential_configured
                         ? "Configured"
                         : "Not detected"}
-                    </span>
+                    </Tag>
                     <span className={styles.rowSecondary}>
                       {row.original.api_key_env || "Provider environment"}
                     </span>

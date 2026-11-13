@@ -146,6 +146,19 @@ class RegistryPostgresTests(unittest.IsolatedAsyncioTestCase):
         async with self.pool.acquire() as con:
             self.assertEqual(await con.fetchval("SELECT count(*) FROM registry_triggers WHERE agent_key='reporter'"),0)
 
+    async def test_unlimited_builtin_migration_runs_once(self):
+        async with self.pool.acquire() as con:
+            await con.execute("DELETE FROM registry_seed_flags WHERE key='unlimited-run-default-v1'")
+            await con.execute("UPDATE registry_agents SET run_seconds=120,max_turns=32 WHERE builtin")
+        await self.reg.seed()
+        worker=await self.reg.get('worker')
+        self.assertEqual((worker['run_seconds'],worker['max_turns']),(0,0))
+        async with self.pool.acquire() as con:
+            await con.execute("UPDATE registry_agents SET run_seconds=300,max_turns=40 WHERE key='worker'")
+        await self.reg.seed()
+        worker=await self.reg.get('worker')
+        self.assertEqual((worker['run_seconds'],worker['max_turns']),(300,40))
+
     async def test_new_code_tool_keeps_default_binding_but_ui_removal_stays_removed(self):
         from langchain_core.tools import StructuredTool
         called = []

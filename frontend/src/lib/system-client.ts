@@ -1,3 +1,9 @@
+export class SystemRequestError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
 export async function systemRequest<T>(
   path: string,
   options?: RequestInit,
@@ -12,7 +18,10 @@ export async function systemRequest<T>(
   });
   const data = await response.json();
   if (!response.ok)
-    throw new Error(data.detail ?? "Could not load System configuration.");
+    throw new SystemRequestError(
+      data.detail ?? "Could not load System configuration.",
+      response.status,
+    );
   return data as T;
 }
 export const putSystem = <T>(path: string, body: unknown) =>

@@ -50,9 +50,10 @@ Invoke-RestMethod -Method Post -Uri "http://localhost:8000/api/tasks/$taskId/sto
   bị dừng thủ công trước đó không bị mở lại. Worker dùng checkpoint và quy tắc Weaver
   đã triển khai: bỏ batch cuối thiếu kết quả, thêm `Continue execution.`, không tự replay
   pending tool. Model vẫn có thể quyết định gọi lại thao tác.
-- Pause không cấp thêm thời gian. Cả task deadline và intent deadline vẫn là thời điểm
-  tuyệt đối cũ; thời gian paused vẫn được tính. Nếu đã hết hạn, Resume kết thúc theo
-  đường xử lý timeout hiện có.
+- Pause giữ deadline của toàn task nếu đã được cấu hình. Intent bị ngắt bắt đầu một
+  lượt Worker mới khi Resume, nên thời gian paused không trừ vào giới hạn mỗi lượt;
+  hội thoại vẫn tiếp tục từ checkpoint. Nếu deadline toàn task đã hết, Resume kết thúc
+  theo đường xử lý timeout hiện có.
 - Goals đang khởi tạo cũng nhận Pause: hủy model, giữ goals/scope/constraints đã lưu,
   bổ sung objective gốc và scope fallback khi cần rồi đánh ready. Runtime version 1
   bị kill giữa bước này được hoàn tất metadata dưới owner lock khi Start/Resume,
@@ -99,6 +100,9 @@ Source local `d999b19c0221680ffb32d84592510d820babafd4`:
   checkpoint và subprocess, không giữ Engine loops trong RAM khi paused.
 - `agent/taskclock.go`: deadline tuyệt đối được truyền xuống từng lượt. Dream tiếp tục
   giữ deadline đã lưu, không reset khi Resume.
+- Với task có deadline dương, Weaver vẫn chạy deadline coordinator khi đang Pause và
+  có thể chốt timeout ngay. Dream dừng process khi Pause nên chốt timeout lúc Resume;
+  đây là khác biệt còn lại. Khi deadline mặc định là 0, nhánh này không phát sinh.
 - Public task-control action của Weaver được đọc ở đây là `pause|resume`. `Engine.StopTask`
   dùng khi dọn Engine, không đồng nghĩa Weaver có đúng endpoint `/stop` và status `stopped`
   như Dream. Stop terminal trong gói này là điều chỉnh theo API đã đề xuất và được người

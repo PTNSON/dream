@@ -3,19 +3,21 @@ import { backendToken, parseTaskJSON } from "./task-proxy";
 
 const headers = { "Cache-Control": "no-store" };
 const key = "[a-z][a-z0-9_-]{0,63}";
+const id = "[1-9][0-9]{0,18}";
+const maxSkillArchive = 10 * 1024 * 1024;
 const routes: Record<string, RegExp> = {
   GET: new RegExp(
-    `^(?:catalog|agents(?:/${key}(?:/prompts|/triggers)?)?|profiles|mcp|tools|skills(?:/${key}(?:/file)?)?)$`,
+    `^(?:catalog|stats|agents(?:/${key}(?:/prompts|/triggers)?)?|profiles|mcp|tools|skills(?:/${key}(?:/file|/usage)?)?|assets(?:/graph|/${id}(?:/neighbors|/tasks)?)?|findings(?:/(?:meta|groups|asset-tree|export|${id}))?|events/(?:history|cursor)|intercept/(?:scope|rules|approvals(?:/(?:history|pending|${id}))?)|asset-blocks|notifications/(?:settings|deliveries))$`,
   ),
   POST: new RegExp(
-    `^(?:agents|agents/${key}/prompt/reset|agents/${key}/triggers|mcp/${key}/discover)$`,
+    `^(?:agents|agents/${key}/prompt/reset|agents/${key}/triggers|mcp/${key}/discover|skills(?:/upload|/${key}/(?:file|directory))?|asset-blocks|intercept/(?:rules|approvals/${id}/decide))$`,
   ),
   PUT: new RegExp(
-    `^(?:profiles|mcp|agents/${key}/(?:config|prompt|bindings|triggers/[1-9][0-9]{0,18}))$`,
+    `^(?:profiles|mcp|agents/${key}/(?:config|prompt|bindings|triggers/${id})|skills/${key}/(?:file|meta|visibility)|intercept/(?:scope|rules/${id})|asset-blocks/${id}|notifications/settings)$`,
   ),
-  PATCH: /^tools\/[A-Za-z][A-Za-z0-9_-]{0,199}$/,
+  PATCH: new RegExp(`^(?:tools/[A-Za-z][A-Za-z0-9_-]{0,199}|intercept/rules/${id}|asset-blocks/${id})$`),
   DELETE: new RegExp(
-    `^(?:(?:agents|profiles|mcp)/${key}|agents/${key}/triggers/[1-9][0-9]{0,18})$`,
+    `^(?:(?:agents|profiles|mcp)/${key}|skills/${key}(?:/file)?|agents/${key}/triggers/${id}|intercept/rules/${id}|asset-blocks/${id})$`,
   ),
 };
 
@@ -25,6 +27,23 @@ export function systemBackendPath(parts: string[], method: string) {
   if (parts.some((p) => /^\d+$/.test(p) && BigInt(p) > 9223372036854775807n))
     return null;
   return route === "catalog" ? "/api/system/catalog" : `/api/${route}`;
+}
+
+async function readSkillArchive(request: NextRequest) {
+  const reader = request.body?.getReader();
+  if (!reader) return new Uint8Array();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) return new Uint8Array(Buffer.concat(chunks, size));
+    size += value.byteLength;
+    if (size > maxSkillArchive) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
 }
 
 export async function proxySystem(request: NextRequest, parts: string[]) {
@@ -47,10 +66,19 @@ export async function proxySystem(request: NextRequest, parts: string[]) {
       { status: 403, headers },
     );
   try {
-    let body: string | undefined;
-    if (["POST", "PUT", "PATCH"].includes(request.method)) {
+    const zipUpload = target === "/api/skills/upload" && request.method === "POST";
+    const skillFileWrite = request.method === "PUT" && parts[0] === "skills" && parts[2] === "file";
+    let body: string | Uint8Array<ArrayBuffer> | undefined;
+    if (zipUpload) {
+      if (request.headers.get("content-type") !== "application/zip")
+        return NextResponse.json({ detail: "Choose a .zip archive." }, { status: 415, headers });
+      const archive = await readSkillArchive(request);
+      if (!archive)
+        return NextResponse.json({ detail: "Archive exceeds 10 MiB." }, { status: 413, headers });
+      body = archive;
+    } else if (["POST", "PUT", "PATCH"].includes(request.method)) {
       const raw = await request.text();
-      if (raw.length > 230000)
+      if (raw.length > (skillFileWrite ? 1_210_000 : 230000))
         return NextResponse.json(
           { detail: "Configuration exceeds the size limit." },
           { status: 413, headers },
@@ -69,8 +97,45 @@ export async function proxySystem(request: NextRequest, parts: string[]) {
       process.env.DREAM_API_URL ?? "http://127.0.0.1:8000"
     ).replace(/\/$/, "");
     const url = new URL(target, backend);
-    if (target.endsWith("/file") && request.nextUrl.searchParams.has("path"))
-      url.searchParams.set("path", request.nextUrl.searchParams.get("path")!);
+    if (zipUpload) {
+      for (const key of ["filename", "overwrite"]) {
+        const value = request.nextUrl.searchParams.get(key);
+        if (value) url.searchParams.set(key, value);
+      }
+    } else if (request.method === "DELETE" && parts[0] === "skills" && parts[2] === "file") {
+      const path = request.nextUrl.searchParams.get("path");
+      if (path) url.searchParams.set("path", path);
+    }
+    if (request.method === "GET")
+      for (const [key, value] of request.nextUrl.searchParams) {
+        if (
+          [
+            "path",
+            "type",
+            "q",
+            "status",
+            "state",
+            "severity",
+            "category",
+            "task_id",
+            "asset_id",
+            "unlinked",
+            "order",
+            "page",
+            "event",
+            "after_id",
+            "before_id",
+            "latest",
+            "limit",
+            "node_limit",
+            "edge_limit",
+            "edge_cursor",
+            "direction",
+            "days",
+          ].includes(key)
+        )
+          url.searchParams.set(key, value);
+      }
     const result = await fetch(url, {
       method: request.method,
       body,
@@ -79,7 +144,7 @@ export async function proxySystem(request: NextRequest, parts: string[]) {
       signal: AbortSignal.timeout(65000),
       headers: {
         ...(secret ? { Authorization: `Bearer ${secret}` } : {}),
-        ...(body ? { "Content-Type": "application/json" } : {}),
+        ...(body ? { "Content-Type": zipUpload ? "application/zip" : "application/json" } : {}),
       },
     });
     const raw = await result.text();

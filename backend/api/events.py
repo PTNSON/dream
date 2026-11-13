@@ -13,10 +13,12 @@ async def global_cursor(request:Request):return await EventReader(request.app.st
 async def task_cursor(task_id:int,request:Request):return await EventReader(request.app.state.pool).cursor(task_id)
 
 @router.get('/events/history')
-async def global_history(request:Request,after_id:AfterID=0,limit:PageSize=100):return await EventReader(request.app.state.pool).page(after_id=after_id,limit=limit)
+async def global_history(request:Request,after_id:AfterID=0,before_id:AfterID|None=None,latest:bool=False,limit:PageSize=100):
+    return await EventReader(request.app.state.pool).page(after_id=after_id,before_id=before_id,latest=latest,limit=limit)
 
 @router.get('/tasks/{task_id}/events/history')
-async def history(task_id:int,request:Request,after_id:AfterID=0,limit:PageSize=100):return await EventReader(request.app.state.pool).page(task_id,after_id=after_id,limit=limit)
+async def history(task_id:int,request:Request,after_id:AfterID=0,before_id:AfterID|None=None,latest:bool=False,limit:PageSize=100):
+    return await EventReader(request.app.state.pool).page(task_id,after_id=after_id,before_id=before_id,latest=latest,limit=limit)
 
 async def response(request,task_id,after_id,last):
     from dream.graph_reader import _nonnegative

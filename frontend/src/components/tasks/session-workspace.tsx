@@ -162,6 +162,15 @@ function excerpt(value: unknown) {
     return "";
   }
 }
+function hasInvalidToolCalls(event: AgentEvent) {
+  if (event.kind !== "model_response" || !Array.isArray(event.data.generations))
+    return false;
+  const generation = event.data.generations[0];
+  if (!Array.isArray(generation)) return false;
+  const message = generation[0] as { data?: { invalid_tool_calls?: unknown[] } } | undefined;
+  return Array.isArray(message?.data?.invalid_tool_calls) &&
+    message.data.invalid_tool_calls.length > 0;
+}
 function ChannelTranscript({ id, channel }: { id: string; channel: Channel }) {
   const events = useChannelEvents(id, channel),
     [selected, setSelected] = useState<AgentEvent | null>(null),
@@ -254,7 +263,7 @@ function ChannelTranscript({ id, channel }: { id: string; channel: Channel }) {
             const record = result ?? event,
               tool = event.kind.startsWith("tool_"),
               text = recordedText(event),
-              failed = record.kind.includes("error");
+              failed = record.kind.includes("error") || hasInvalidToolCalls(event);
             const args = tool
               ? excerpt(event.data.input ?? event.data.output)
               : "";

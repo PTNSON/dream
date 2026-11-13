@@ -27,6 +27,8 @@ from ..agent_logging import invoke_agent
 from ..execution import RunControl, execution_scope
 from ..reporter import synthesize_finding_report
 from ..storage import Store
+from ..storage.coldgraph_algo import ColdParams
+from ..agents.coldcompactor import ColdCompactor
 from ..recovery import TaskOwner, TaskBusy, RecoveryRequired, current_owner, worker_resume_input
 
 log = logging.getLogger("dream.engine")
@@ -75,6 +77,12 @@ class Engine:
         self._settle_deadline: float | None = None
         self._planner_lock = asyncio.Lock()
         self._planner_task: asyncio.Task | None = None
+        # Background cold-graph compaction (Weaver minor/major): maintain runs sync per
+        # round; the LLM fold runs off the hot path, one at a time, with a cooldown.
+        self._compactor = ColdCompactor(
+            store, params=ColdParams(r=CONFIG.cold_fold_rounds, k=max(2, CONFIG.cold_fold_min)),
+            n=CONFIG.cold_minor_threshold, m=CONFIG.cold_major_threshold,
+            max_fold=CONFIG.cold_fold_max, should_stop=self._stop.is_set)
 
     def _wrapup_budget(self) -> float:
         if self._settle_deadline is None:
@@ -262,6 +270,7 @@ class Engine:
                         log.exception('Could not schedule remaining registry jobs; persisted events remain available')
                 await self._finish_reports()
             finally:
+                await self._compactor.aclose()
                 if proxy_on:
                     await proxymod.stop_proxy()
 
@@ -502,14 +511,12 @@ class Engine:
             return
 
         self._round = await self.store.bump_round()
-        # cold-graph digest: stamp newly-cold nodes and fold long-cold ones before we read
-        # the overview, so the planner's context stays small as the graph grows.
+        # cold-graph: sync maintain (stamp/clear hot-cold) before we read the overview, then
+        # trigger background LLM compaction (Weaver minor/major) off the planner hot path.
         try:
             stats = await self.store.cold_maintain(
                 self._round, CONFIG.cold_fold_rounds, CONFIG.cold_fold_min, CONFIG.cold_fold_max)
-            if stats.get("folded"):
-                log.info("[coldgraph] folded %d cold nodes into digest #%s",
-                         stats["folded"], stats.get("digest_id"))
+            self._compactor.on_round(self._round, stats)
         except Exception:  # noqa: BLE001 — compaction is best-effort, never block a round
             log.exception("cold-graph maintenance failed")
         triggers = self._triggers

@@ -31,5 +31,5 @@ def build_planner_agent(
         + tools.make_web_tools(store, None, workdir)
         + tools.make_skill_tools(store, "planner", skill_names or [])
     )
-    return configured_agent(store, 'planner', system, tool_set, get_model,
+    return configured_agent(store, 'planner', system, tool_set, get_model, workdir=workdir,
                             pre_model_hook=make_pre_model_hook())

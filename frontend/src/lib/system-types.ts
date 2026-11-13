@@ -98,6 +98,71 @@ export type SystemCatalog = {
   skills: Skill[];
   runtime: Omit<ModelProfile, "key" | "name" | "enabled"> & {
     browser_enabled: boolean;
+    workers: number;
+    command_enabled: boolean;
+    command_mode: string;
+    command_timeout: number;
+    command_workdir: string;
+    proxy_enabled: boolean;
+    proxy_port: number;
+    evidence_enabled: boolean;
+    websearch_enabled: boolean;
   };
 };
-export type SkillFile = { path: string; size: number };
+export type SkillFile = { path: string; size: number; kind: "file" | "directory" };
+export type SkillDetail = Skill & {
+  license: string;
+  compatibility: string;
+  mcps: string[];
+  files: SkillFile[];
+};
+export type SkillUsage = {
+  skill_name: string;
+  calls: number;
+  tasks: number;
+  last_call: string | null;
+  callers: string[];
+};
+export type SkillCall = {
+  skill_name: string;
+  agent_key: string;
+  exploration_id: number | string | null;
+  created_at: string;
+};
+export type ToolUsage = { name: string; calls: number; last_call: string | null };
+export type UsageStats = {
+  skills: SkillUsage[];
+  recent_skill_calls: SkillCall[];
+  skill_calls: SkillCall[];
+  tools: ToolUsage[];
+};
+
+export type InterceptAction = "allow" | "deny" | "ask";
+export type InterceptRuleInput = {
+  name: string;
+  enabled: boolean;
+  priority: number;
+  match_target: "tool_name" | "tool_input";
+  match_type: "string" | "regex";
+  pattern: string;
+  action: InterceptAction;
+  message: string;
+  timeout_enabled: boolean;
+  timeout_seconds: number;
+  timeout_action: "allow" | "deny";
+};
+export type InterceptRule = InterceptRuleInput & { id: string };
+export type InterceptApproval = {
+  id: string;
+  rule_id: string | null;
+  rule_name: string;
+  task_id: string | null;
+  agent: string;
+  tool_name: string;
+  message: string;
+  status: "pending" | "allowed" | "denied" | "timeout" | "cancelled";
+  effective_action: "allow" | "deny" | null;
+  created_at: string;
+  decided_at: string | null;
+  deadline: string | null;
+};

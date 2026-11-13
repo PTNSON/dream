@@ -15,7 +15,10 @@ it can run the bundled scripts via run_command.
 from __future__ import annotations
 
 import pathlib
+import re
 from dataclasses import dataclass
+
+import yaml
 
 
 @dataclass(frozen=True)
@@ -24,23 +27,31 @@ class Skill:
     description: str
     directory: str   # absolute path to the skill folder
     body: str        # SKILL.md content below the frontmatter
+    license: str = ""
+    compatibility: str = ""
+    mcps: tuple[str, ...] = ()
 
 
-def _parse_skill_md(path: pathlib.Path) -> tuple[dict, str]:
-    text = path.read_text(encoding="utf-8")
-    meta: dict = {}
-    body = text
-    if text.lstrip().startswith("---"):
-        rest = text.lstrip()[3:]
-        end = rest.find("\n---")
-        if end != -1:
-            front = rest[:end]
-            body = rest[end + 4:].lstrip("\n")
-            for line in front.splitlines():
-                if ":" in line:
-                    k, _, v = line.partition(":")
-                    meta[k.strip()] = v.strip()
-    return meta, body
+def parse_skill_markdown(text: str) -> tuple[dict, str]:
+    front = re.match(r"\A\s*---[ \t]*\r?\n([\s\S]*?)^---[ \t]*(?:\r?\n|$)",
+                     text, re.MULTILINE)
+    if not front:
+        return {}, text
+    try:
+        meta = yaml.safe_load(front[1])
+    except yaml.YAMLError:
+        # Older DREAM packages wrote plain metadata values without YAML quoting.
+        meta = {}
+        for line in front[1].splitlines():
+            key, separator, value = line.partition(":")
+            if separator:
+                meta[key.strip()] = value.strip()
+    return (meta if isinstance(meta, dict) else {}), text[front.end():]
+
+
+def skill_markdown(meta: dict, body: str) -> str:
+    front = yaml.safe_dump(meta, allow_unicode=True, sort_keys=False)
+    return f"---\n{front}---\n{body}"
 
 
 def load_dir(skills_dir: str) -> list[Skill]:
@@ -48,14 +59,25 @@ def load_dir(skills_dir: str) -> list[Skill]:
     out: list[Skill] = []
     if not root.is_dir():
         return out
-    for sub in sorted(p for p in root.iterdir() if p.is_dir()):
+    for sub in sorted(p for p in root.iterdir()
+                      if not p.name.startswith(".") and not p.is_symlink() and p.is_dir()):
         md = sub / "SKILL.md"
-        if not md.is_file():
+        if md.is_symlink() or not md.is_file():
             continue
-        meta, body = _parse_skill_md(md)
-        name = meta.get("name") or sub.name
-        out.append(Skill(name=name, description=meta.get("description", ""),
-                         directory=str(sub.resolve()), body=body))
+        try:
+            meta, body = parse_skill_markdown(md.read_text(encoding="utf-8-sig"))
+        except (OSError, UnicodeError):
+            continue
+        name = meta.get("name")
+        mcps = meta.get("mcps")
+        out.append(Skill(
+            name=name if isinstance(name, str) and name else sub.name,
+            description=str(meta.get("description") or ""),
+            directory=str(sub.resolve()), body=body.lstrip("\n"),
+            license=str(meta.get("license") or ""),
+            compatibility=str(meta.get("compatibility") or ""),
+            mcps=tuple(m for m in mcps if isinstance(m, str)) if isinstance(mcps, list) else (),
+        ))
     return out
 
 

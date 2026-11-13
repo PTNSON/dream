@@ -15,6 +15,7 @@ from urllib.parse import urlparse
 import asyncpg
 
 from ..scope import ScopePolicy, ScopeRule, canonical_host, canonical_url
+from .asset_blocking import list_blocks, matching_block
 
 
 def canonical_asset_key(atype: str, payload: dict[str, Any]) -> str:
@@ -73,7 +74,8 @@ class AssetMixin:
         """Upsert an asset, build its parent chain, anchor it, and optionally scope it."""
         async with self.pool.acquire() as con:
             async with con.transaction():
-                aid = await self._ensure_asset(con, atype, payload)
+                blocks = await list_blocks(con, enabled_only=True)
+                aid = await self._ensure_asset(con, atype, payload, blocks=blocks)
                 if owner_node:
                     await self._anchor(con, owner_node, aid)
                 if in_scope:
@@ -85,8 +87,11 @@ class AssetMixin:
                         [{"kind": r.kind, "value": r.value} for r in rules])
         return aid
 
-    async def _ensure_asset(self, con: asyncpg.Connection, atype: str, payload: dict) -> int:
+    async def _ensure_asset(self, con: asyncpg.Connection, atype: str, payload: dict, *, blocks=()) -> int:
         """Upsert one asset and recursively ensure+link its parent (domain→sub→service→endpoint)."""
+        if blocks and (rule := matching_block(blocks, atype, payload)):
+            reason = rule['note'] or rule['pattern']
+            raise ValueError(f"Asset blocked by rule #{rule['id']}: {reason}")
         key = canonical_asset_key(atype, payload)
         aid = await con.fetchval(
             """INSERT INTO assets(type, key, payload) VALUES($1,$2,$3)
@@ -96,7 +101,7 @@ class AssetMixin:
             atype, key, payload)
         parent = _parent_spec(atype, payload)
         if parent:
-            pid = await self._ensure_asset(con, parent[0], parent[1])
+            pid = await self._ensure_asset(con, parent[0], parent[1], blocks=blocks)
             if pid != aid:
                 await con.execute(
                     "INSERT INTO asset_edges(parent_id, child_id) VALUES($1,$2) "

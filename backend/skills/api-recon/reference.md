@@ -1,6 +1,5 @@
 # api-recon reference
 
-
 Grep recipes, `config.json` templates and troubleshooting. Run grep against `js/`. For one-line bundles, optionally use `js-beautify` or `sed 's/}/}\n/g'`; raw grep with context windows is usually enough.
 
 ## Script notes
@@ -291,7 +290,7 @@ grep -rhoaE '/api/[a-zA-Z0-9_./-]+' js | sort -u
 When the server validates sessions throughout the flow (signed cookies that cannot be mocked, server-rendered menus that cannot be stubbed), runtime stops at the shell. Expected behavior:
 
 - Static analysis still enumerates endpoints because module paths remain in code
-- An explicitly authorized real session with the same harness (`forward: true`, no neutralize) can also capture actual methods/parameters/responses. This is outside this skill's credential-free default and must not override its prohibition on requesting credentials or performing real login.
+- The upstream reference also describes using an explicitly authorized real session with the same harness (`forward: true`, no neutralize) to capture actual methods/parameters/responses. This is outside this skill's credential-free default and must not override its prohibition on requesting credentials or performing real login.
 
 ---
 
@@ -380,7 +379,7 @@ node recon/runtime_harvest.js recon/config.json
 ### I6. If it still fails
 
 - Coverage: click sidebar and tabs; permission-related requests may need interaction
-- Stub fields: compare nesting against an already authorized API response. Doing so would use curl with a real session; do not acquire credentials or log in under this credential-free skill.
+- Stub fields: compare nesting against an already authorized API response. The upstream example used curl with a real session; do not acquire credentials or log in under this credential-free skill.
 - Extra guards: grep button checks such as `hasPermission|checkRole|func.`, extend `role_permissions.permissions`
 - Static fallback: module paths remain in `api_static.txt`; runtime adds methods/bodies. Keep `param_candidates.json` and captured samples
 

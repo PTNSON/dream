@@ -23,7 +23,6 @@ import { FadersIcon } from "@phosphor-icons/react/dist/csr/Faders";
 import { HandPalmIcon } from "@phosphor-icons/react/dist/csr/HandPalm";
 import { SealCheckIcon } from "@phosphor-icons/react/dist/csr/SealCheck";
 import { TextColumnsIcon } from "@phosphor-icons/react/dist/csr/TextColumns";
-import { GearSixIcon } from "@phosphor-icons/react/dist/csr/GearSix";
 import { SidebarSimpleIcon } from "@phosphor-icons/react/dist/csr/SidebarSimple";
 
 import styles from "./app-sidebar.module.css";
@@ -54,17 +53,37 @@ const groups: { label: string; items: NavigationItem[] }[] = [
       { id: "llm", label: "LLM", icon: CpuIcon },
       { id: "agents", label: "Agent", icon: UserFocusIcon },
       { id: "mcp", label: "MCP", icon: PlugsConnectedIcon },
-      { id: "skills", label: "Skill", icon: BookOpenTextIcon },
+      { id: "skills", label: "Skills", icon: BookOpenTextIcon },
       { id: "tools", label: "Tool", icon: HammerIcon },
-      { id: "notifications", label: "Notifications", icon: MegaphoneSimpleIcon },
       { id: "interception", label: "Interception rules", icon: FadersIcon },
       { id: "blocking", label: "Asset blocking", icon: HandPalmIcon },
       { id: "approvals", label: "Approval records", icon: SealCheckIcon },
+      { id: "notifications", label: "Notifications", icon: MegaphoneSimpleIcon },
       { id: "logs", label: "System logs", icon: TextColumnsIcon },
-      { id: "settings", label: "System settings", icon: GearSixIcon },
     ],
   },
 ];
+
+const linked: Record<string, string> = {
+  dashboard: "/",
+  tasks: "/tasks",
+  findings: "/findings",
+  traffic: "/traffic",
+  "tool-executions": "/tool-executions",
+  "llm-recordings": "/llm-recordings",
+  assets: "/assets",
+  workspace: "/workspace",
+  llm: "/system/llm",
+  agents: "/system/agents",
+  mcp: "/system/mcp",
+  skills: "/system/skills",
+  tools: "/system/tools",
+  notifications: "/system/notifications",
+  interception: "/system/interception",
+  blocking: "/system/blocking",
+  approvals: "/system/approvals",
+  logs: "/system/logs",
+};
 
 /** Shared navigation; the standalone preview keeps selection local. */
 export function AppSidebar({ initialCollapsed = false, designPreview = true, collapseOnMobile = false }: {
@@ -74,7 +93,13 @@ export function AppSidebar({ initialCollapsed = false, designPreview = true, col
 }) {
   const [selected, setSelected] = useState("dashboard");
   const pathname = usePathname();
-  const activeItem = designPreview ? selected : pathname.startsWith("/system/") ? pathname.split("/")[2] : pathname.startsWith("/tasks") ? "tasks" : "dashboard";
+  const activeItem = designPreview
+    ? selected
+    : pathname.startsWith("/system/")
+      ? pathname.split("/")[2]
+      : pathname.startsWith("/tasks")
+        ? "tasks"
+        : (pathname.split("/")[1] || "dashboard");
   const [collapsed, setCollapsed] = useState(initialCollapsed);
   const itemCount = groups.reduce((count, group) => count + group.items.length, 0);
   useEffect(() => {
@@ -128,8 +153,8 @@ export function AppSidebar({ initialCollapsed = false, designPreview = true, col
             <ul className={styles.list}>
               {group.items.map(({ id, label, icon: Icon }) => (
                 <li key={id}>
-                  {!designPreview && ["dashboard", "tasks", "llm", "agents", "mcp", "skills", "tools"].includes(id) ? <Link
-                    href={id === "dashboard" ? "/" : id === "tasks" ? "/tasks" : `/system/${id}`}
+                  {!designPreview && linked[id] ? <Link
+                    href={linked[id]}
                     className={styles.item}
                     data-selected={activeItem === id}
                     aria-current={activeItem === id ? "page" : undefined}

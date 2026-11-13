@@ -15,6 +15,16 @@ from langchain_core.tools import StructuredTool
 _MAX_RESULT = 30_000
 
 
+def runtime_tool_name(server: str, tool: str) -> str:
+    name = f"mcp__{server}__{tool}"
+    if not re.fullmatch(r'[A-Za-z0-9_-]+', tool) or len(name) > 200:
+        raise ValueError('MCP tool name is not supported')
+    if len(name) > 64:
+        import hashlib
+        name = name[:47] + '_' + hashlib.sha256(name.encode()).hexdigest()[:16]
+    return name
+
+
 def _capped(text: str, workdir, label: str):
     if len(text) <= _MAX_RESULT:
         return text
@@ -100,12 +110,7 @@ async def attach(stack, servers, *, browser=None, workdir=None):
                     await owner.save_mcp(bound)
             stack.push_async_callback(save)
         for definition in definitions:
-            name = f"mcp__{server['key']}__{definition.name}"
-            if not re.fullmatch(r'[A-Za-z0-9_-]+', definition.name) or len(name) > 200:
-                raise ValueError('MCP tool name is not supported')
-            if len(name) > 64:
-                import hashlib
-                name = name[:47] + '_' + hashlib.sha256(name.encode()).hexdigest()[:16]
+            name = runtime_tool_name(server['key'], definition.name)
             def factory(bound_client, tool_name, timeout, owner=owned_browser, flag=used):
                 async def call(**arguments):
                     if owner:

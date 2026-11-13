@@ -52,11 +52,8 @@ class Config:
     # Whole-task wall-clock budget in seconds (0 = unlimited). On expiry the engine stops
     # dispatching new intents and drives a final settlement round. Hard outer stop.
     deadline_seconds: float = float(os.environ.get("DREAM_DEADLINE", "0"))
-    # Per-intent wall-clock budget (20 min, matching Weaver's current default).
-    # On expiry the worker is cut and a settlement turn
-    # saves found facts. This — not max_turns — is what bounds a worker, so intents finish with
-    # real results instead of churning.
-    run_timeout_seconds: float = float(os.environ.get("DREAM_RUN_TIMEOUT", "1200"))
+    # Optional per-intent wall-clock budget (0 = unlimited).
+    run_timeout_seconds: float = float(os.environ.get("DREAM_RUN_TIMEOUT", "0"))
     # Step budget for the forced settlement turn.
     settle_turns: int = int(os.environ.get("DREAM_SETTLE_TURNS", "8"))
     # Planner has no independent cutoff by default; a task deadline still bounds it.
@@ -69,11 +66,26 @@ class Config:
     # Compaction: approximate token budget before the pre-model hook trims history.
     compaction_tokens: int = int(os.environ.get("DREAM_COMPACTION_TOKENS", "30000"))
 
-    # Cold-graph digest: how many planner rounds a settled node stays cold before it is
-    # eligible to fold; the min batch size to create a digest; the max folded per round.
+    # Context-size levers (ScopeWeaver parity). Overview: total text budget for the
+    # graph_overview snapshot handed to planner/worker; long node fields are capped and
+    # the whole snapshot is bounded (Weaver relatedOverviewTotalTextRunes = 48_000).
+    # Full node content stays available on demand via node_detail.
+    overview_text_budget: int = int(os.environ.get("DREAM_OVERVIEW_BUDGET", "48000"))
+    # Universal tool-output valve: any tool result longer than this many chars is spilled
+    # full to cmd-output/ with a head+pointer (Weaver actool.Capture default = 30_000), so
+    # no single tool can dump an unbounded payload into the agent's context.
+    tool_output_chars: int = int(os.environ.get("DREAM_TOOL_OUTPUT_CHARS", "30000"))
+
+    # Cold-graph digest (ScopeWeaver cold-digest §7). R: planner rounds a settled node must
+    # stay continuously cold before it is eligible to fold. K: min connected block size to
+    # fold (2 skips only degenerate singletons). max: cap on members folded per background run.
     cold_fold_rounds: int = int(os.environ.get("DREAM_COLD_ROUNDS", "2"))
-    cold_fold_min: int = int(os.environ.get("DREAM_COLD_MIN", "6"))
+    cold_fold_min: int = int(os.environ.get("DREAM_COLD_MIN", "2"))
     cold_fold_max: int = int(os.environ.get("DREAM_COLD_MAX", "40"))
+    # Background compaction triggers: minor when >= N eligible-cold nodes are uncovered;
+    # major when >= M active digests exist (merge fragments, reuse unchanged bodies by signature).
+    cold_minor_threshold: int = int(os.environ.get("DREAM_COLD_MINOR", "20"))
+    cold_major_threshold: int = int(os.environ.get("DREAM_COLD_MAJOR", "8"))
 
     # Evidence recording (fallback when the MITM proxy is off).
     evidence_enabled: bool = os.environ.get("DREAM_EVIDENCE", "1") not in ("0", "false", "")

@@ -5,7 +5,7 @@ import asyncio
 import os
 from contextlib import AsyncExitStack
 
-from langgraph.prebuilt import create_react_agent
+from langgraph.prebuilt import ToolNode, create_react_agent
 from langchain_core.language_models.chat_models import BaseChatModel
 
 from .registry import BUILTINS, Registry
@@ -15,6 +15,7 @@ from .config import CONFIG
 from .budgets import recursion_limit
 from . import skillkit
 from .llm import get_profile_model
+from .interception import intercept_tool_calls
 
 
 def candidate_tools(store, role, workdir, finding_id=None):
@@ -93,9 +94,10 @@ class _CheckpointModel(BaseChatModel):
 
 
 class RuntimeAgent:
-    def __init__(self, store, key, system, candidates, model_factory, options, profile_override=None, browser_context=None):
+    def __init__(self, store, key, system, candidates, model_factory, options, profile_override=None, browser_context=None, workdir=None):
         self.store, self.key, self.system = store, key, system
         self.candidates, self.options, self.profile_override = candidates, options, profile_override
+        self.workdir = workdir
         self.model, self.model_error = None, None
         try:
             self.model = model_factory()
@@ -155,7 +157,9 @@ class RuntimeAgent:
                        'run_command for playwright-cli; load the playwright-cli skill and its references when assigned. MCP and CLI have separate '
                        'cookies/DOM refs: keep one interface for an authentication flow or explicitly transfer '
                        'storage state. After Resume, navigate again and obtain fresh snapshot refs.')
-        return create_react_agent(model, tools.harden(selected), prompt=system, **self.options)
+        hardened = tools.harden([tool.model_copy() for tool in selected], workdir=self.workdir)
+        node = ToolNode(hardened, awrap_tool_call=intercept_tool_calls(self.store, self.key))
+        return create_react_agent(model, node, prompt=system, **self.options)
 
     async def ainvoke(self, inputs, config=None, **kwargs):
         cfg = await self.settings()
@@ -176,7 +180,7 @@ class RuntimeAgent:
         return await self.base.aget_state(config, **kwargs)
 
 
-def configured_agent(store, key, system, candidates, model_factory, *, browser_context=None, **options):
+def configured_agent(store, key, system, candidates, model_factory, *, browser_context=None, workdir=None, **options):
     if not isinstance(store, Store) or getattr(store, 'pool', None) is None:  # standalone builders/fakes keep their previous contract
-        return create_react_agent(model_factory(), tools.harden(candidates), prompt=system, **options)
-    return RuntimeAgent(store, key, system, candidates, model_factory, options, browser_context=browser_context)
+        return create_react_agent(model_factory(), tools.harden(candidates, workdir=workdir), prompt=system, **options)
+    return RuntimeAgent(store, key, system, candidates, model_factory, options, browser_context=browser_context, workdir=workdir)

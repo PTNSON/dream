@@ -14,6 +14,7 @@ from pydantic import Field
 from dream.registry import Registry, Input, AgentInput, AgentConfig, PromptInput, BindingsInput, ProfileInput, MCPInput, TriggerInput
 from dream.conversations import create_conversation, run_conversation
 from dream.recovery import TaskBusy
+from .skill_packages import router as skill_packages_router
 
 
 def authenticated(authorization: str = Header(default='')):
@@ -157,63 +158,34 @@ async def enable_tool(name: str, data: EnabledInput, request: Request):
     return dict(row)
 
 
-@router.get('/skills')
-async def skills():
-    from dream.skillkit import get_registry
-    from dream.config import CONFIG
-    return [{'name': s.name, 'description': s.description} for s in get_registry(CONFIG.skills_dir)]
+router.include_router(skill_packages_router)
 
 
-def _installed_skill(name):
-    from dream.skillkit import get_registry
-    from dream.config import CONFIG
-    skill = next((s for s in get_registry(CONFIG.skills_dir) if s.name == name), None)
-    if skill is None:
-        raise HTTPException(404, 'Installed skill not found')
-    return skill
-
-
-def _skill_files(skill):
-    from pathlib import Path
-    root = Path(skill.directory).resolve()
-    excluded = {'node_modules', '__pycache__', '.git', '.venv'}
-    files = []
-    # Walk top-down so bundled dependencies are not traversed at all.
-    for directory, dirs, names in os.walk(root, followlinks=False):
-        dirs[:] = sorted(d for d in dirs if d not in excluded and not d.startswith('.')
-                         and not (Path(directory) / d).is_symlink())
-        for name in sorted(names):
-            path = Path(directory) / name
-            if name.startswith('.') or path.is_symlink() or not path.is_file():
-                continue
-            files.append({'path': path.relative_to(root).as_posix(), 'size': path.stat().st_size})
-            if len(files) >= 1000:
-                return files
-    return files
-
-
-@router.get('/skills/{name}')
-async def skill_detail(name: str):
-    skill = _installed_skill(name)
-    return {'name': skill.name, 'description': skill.description, 'files': _skill_files(skill)}
-
-
-@router.get('/skills/{name}/file')
-async def skill_file(name: str, path: str = 'SKILL.md'):
-    from pathlib import Path
-    skill = _installed_skill(name)
-    root = Path(skill.directory).resolve()
-    file = (root / path).resolve()
-    installed = {entry['path'] for entry in _skill_files(skill)}
-    if Path(path).is_absolute() or root not in file.parents or path not in installed:
-        raise HTTPException(400, 'Choose a file inside this installed skill')
-    if file.stat().st_size > 200000:
-        raise HTTPException(413, 'This file is too large to preview (200 KB maximum)')
-    try:
-        content = file.read_text(encoding='utf-8')
-    except UnicodeDecodeError:
-        raise HTTPException(415, 'Only text files can be previewed') from None
-    return {'path': path, 'content': content}
+@router.get('/stats')
+async def stats(request: Request):
+    """Usage telemetry for the System UI: skill loads and tool/MCP call counts."""
+    async with request.app.state.pool.acquire() as con:
+        skills = await con.fetch(
+            'SELECT skill_name, count(*) AS calls, count(DISTINCT exploration_id) AS tasks, '
+            'max(created_at) AS last_call, array_agg(DISTINCT agent_key) AS callers '
+            'FROM skill_usage GROUP BY skill_name')
+        recent = await con.fetch(
+            'SELECT skill_name, agent_key, exploration_id, created_at '
+            'FROM skill_usage ORDER BY created_at DESC LIMIT 10')
+        per_skill = await con.fetch(
+            'SELECT skill_name, agent_key, exploration_id, created_at FROM ('
+            'SELECT skill_name, agent_key, exploration_id, created_at, '
+            'row_number() OVER (PARTITION BY skill_name ORDER BY created_at DESC) AS rn '
+            'FROM skill_usage) ranked WHERE rn <= 5 ORDER BY created_at DESC')
+        tools = await con.fetch(
+            "SELECT name, count(*) AS calls, max(created_at) AS last_call "
+            "FROM agent_events WHERE kind='tool_start' GROUP BY name")
+    return {
+        'skills': [dict(r) for r in skills],
+        'recent_skill_calls': [dict(r) for r in recent],
+        'skill_calls': [dict(r) for r in per_skill],
+        'tools': [dict(r) for r in tools],
+    }
 
 
 @router.get('/system/catalog')
@@ -251,7 +223,12 @@ async def system_catalog(request: Request):
                     'api_key_env': 'DREAM_LLM_API_KEY' if CONFIG.llm_api_key else '',
                     'credential_configured': bool(CONFIG.llm_api_key) or credential(CONFIG.model, ''),
                     'max_tokens': CONFIG.max_output_tokens, 'retries': CONFIG.model_retries,
-                    'reasoning_effort': CONFIG.reasoning_effort, 'browser_enabled': CONFIG.browser_enabled},
+                    'reasoning_effort': CONFIG.reasoning_effort, 'browser_enabled': CONFIG.browser_enabled,
+                    'workers': CONFIG.workers,
+                    'command_enabled': CONFIG.command_enabled, 'command_mode': CONFIG.command_mode,
+                    'command_timeout': CONFIG.command_timeout, 'command_workdir': CONFIG.command_workdir,
+                    'proxy_enabled': CONFIG.proxy_enabled, 'proxy_port': CONFIG.proxy_port,
+                    'evidence_enabled': CONFIG.evidence_enabled, 'websearch_enabled': CONFIG.websearch_enabled},
     }
 
 

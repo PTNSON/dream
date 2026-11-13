@@ -40,6 +40,14 @@ def _nonnegative(value, name):
         raise ValueError(f'{name} must be a nonnegative PostgreSQL bigint')
 
 
+def _cursor_id(value, name):
+    # Cursors are handed back as JS-safe strings; accept them unchanged on the next page.
+    if isinstance(value, str) and value.isdigit():
+        value = int(value)
+    _nonnegative(value, name)
+    return value
+
+
 def _limit(value, name, maximum=500):
     if type(value) is not int or not 1 <= value <= maximum:
         raise ValueError(f'{name} must be an integer from 1 to {maximum}')

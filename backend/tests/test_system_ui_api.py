@@ -72,7 +72,7 @@ class SystemUIAPITests(unittest.IsolatedAsyncioTestCase):
         cfg=replace(self.cfg,skills_dir=str(root.parent))
         with patch('dream.config.CONFIG',cfg):
             files=(await self.client.get('/api/skills/fixture')).json()['files']
-            self.assertEqual({f['path'] for f in files},{'SKILL.md','large.txt','binary.bin'})
+            self.assertEqual({f['path'] for f in files},{'SKILL.md','large.txt','binary.bin','scripts'})
             for path in ('../../outside.txt',str(secret),'.env','linked.txt','scripts/node_modules/dependency.js'):
                 r=await self.client.get('/api/skills/fixture/file',params={'path':path})
                 self.assertEqual(r.status_code,400,r.text)
