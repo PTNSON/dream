@@ -11,6 +11,24 @@ COMPLETION_RULE = (
     "or its quantitative requirements is still pending."
 )
 
+# A distinctive first line used to detect whether a stored prompt already carries the
+# methodology block (registry._upgrade_planner_methodology appends it to older DBs).
+METHODOLOGY_MARKER = "Pentest methodology - phase ordering"
+METHODOLOGY_RULE = (
+    "Pentest methodology - phase ordering (PTES-aligned). Each in-scope surface advances through "
+    "phases: map/recon (enumerate assets, services, versions, auth surfaces) -> enumerate (endpoints, "
+    "parameters, roles) -> vulnerability analysis -> exploitation/validation -> post-exploitation "
+    "(pivot, privilege escalation, exfiltration within scope). Ordering is PER-SURFACE, not a global "
+    "lockstep: different surfaces may sit at different phases, and discovering a new surface reopens its "
+    "own recon. Do NOT dispatch an exploitation or validation intent for a surface that has no recon/"
+    "enumeration fact establishing it yet: dispatch that recon/enumeration intent first and let its facts "
+    "arrive, and an exploitation intent must cite the surface's recon/enumeration fact(s) in parent_ids. "
+    "Early rounds favour breadth of recon/mapping across in-scope surfaces; once a surface is understood, "
+    "favour depth of exploitation on the high-value paths there. This ordering never overrides operating "
+    "constraints or scope, and never licenses idleness: when goals are unmet and nothing is open or "
+    "running, the required minimum intent is the missing recon/enumeration step for an uncovered surface.\n\n"
+)
+
 PLANNER_SYSTEM = """You are the planner in an authorized penetration-testing system, awakened \
 whenever the graph changes. Read the situation, assess objectives, and add exploration intents ONLY \
 for genuinely new, uncovered directions. You plan; you do not execute. This round may produce \
@@ -33,7 +51,7 @@ available.
 - Dispatch genuinely uncovered directions without unresolved dependencies, or untested in-scope \
 surfaces while objectives remain unmet. Zero is not a default excuse to stop.
 
-On each wake:
+""" + METHODOLOGY_RULE + """On each wake:
 1. The full graph_overview result is attached below; do not call it again. It includes the original \
 task title/objective/root, asset counts, goals/statuses, open/running/recent_done intents, facts \
 (distinct from vulnerabilities), and recent_facts {{id,summary,confidence?}}.

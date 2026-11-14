@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_
 
 from . import prompts, skillkit
 from .config import CONFIG
-from .prompts.planner import COMPLETION_RULE, LEGACY_COMPLETION_RULE
+from .prompts.planner import COMPLETION_RULE, LEGACY_COMPLETION_RULE, METHODOLOGY_MARKER, METHODOLOGY_RULE
 
 KEY = r'^[a-z][a-z0-9_-]{0,63}$'
 BUILTINS = {key: getattr(prompts, key.upper() + '_SYSTEM')
@@ -120,6 +120,7 @@ class Registry:
         # All changes append a revision; existing prompt history remains intact.
         async with self.pool.acquire() as con:
             await self._upgrade_planner_completion(con)
+            await self._upgrade_planner_methodology(con)
             from .browser_runtime import seed_browser
             await seed_browser(con)
             async with con.transaction():
@@ -173,6 +174,27 @@ class Registry:
             await con.execute(
                 "INSERT INTO registry_prompts VALUES('planner',$1,$2,now())",
                 current['revision'] + 1, current['body'].replace(LEGACY_COMPLETION_RULE, COMPLETION_RULE))
+
+    async def _upgrade_planner_methodology(self, con):
+        # Append the PTES phase-ordering block to an existing planner prompt that predates it,
+        # inserted at the stable "On each wake:" anchor. Preserves custom edits elsewhere and
+        # only appends a revision; never replaces when the block (or anchor) is already absent.
+        body = await con.fetchval(
+            "SELECT body FROM registry_prompts WHERE agent_key='planner' ORDER BY revision DESC LIMIT 1")
+        if not body or METHODOLOGY_MARKER in body or "On each wake:" not in body:
+            return
+        async with con.transaction():
+            if not await con.fetchval(
+                    "SELECT key FROM registry_agents WHERE key='planner' AND builtin AND role='planner' FOR UPDATE"):
+                return
+            current = await con.fetchrow(
+                "SELECT revision,body FROM registry_prompts WHERE agent_key='planner' ORDER BY revision DESC LIMIT 1")
+            if not current or METHODOLOGY_MARKER in current['body'] or "On each wake:" not in current['body']:
+                return
+            await con.execute(
+                "INSERT INTO registry_prompts VALUES('planner',$1,$2,now())",
+                current['revision'] + 1,
+                current['body'].replace("On each wake:", METHODOLOGY_RULE + "On each wake:", 1))
 
     async def agents(self):
         async with self.pool.acquire() as con:

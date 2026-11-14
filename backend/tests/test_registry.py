@@ -87,6 +87,34 @@ class RegistryPostgresTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(updated['prompt'], custom)
         self.assertEqual(updated['prompt_revision'], current['prompt_revision'] + 1)
 
+    async def test_planner_methodology_upgrade_adds_revision_for_old_prompt(self):
+        from dream.prompts.planner import METHODOLOGY_MARKER, METHODOLOGY_RULE
+        current = await self.reg.get('planner')
+        self.assertIn(METHODOLOGY_MARKER, current['prompt'])          # fresh seed already carries it
+        old = current['prompt'].replace(METHODOLOGY_RULE, '', 1)      # emulate a pre-methodology install
+        self.assertNotIn(METHODOLOGY_MARKER, old)
+        await self.reg.save_prompt('planner', PromptInput(body=old, expected_revision=current['prompt_revision']))
+        await asyncio.gather(*(self.reg.seed() for _ in range(3)))    # concurrent startup/worker seeds
+        updated = await self.reg.get('planner')
+        self.assertIn(METHODOLOGY_MARKER, updated['prompt'])
+        self.assertEqual(updated['prompt'].count('On each wake:'), 1)
+        self.assertEqual(updated['prompt'], current['prompt'])        # reproduces the code constant exactly
+        self.assertEqual(updated['prompt_revision'], current['prompt_revision'] + 2)
+        before = updated['prompt_revision']
+        await self.reg.seed()                                         # idempotent: no further revision
+        self.assertEqual((await self.reg.get('planner'))['prompt_revision'], before)
+
+    async def test_planner_methodology_upgrade_skips_custom_without_anchor(self):
+        from dream.prompts.planner import METHODOLOGY_MARKER
+        current = await self.reg.get('planner')
+        custom = 'My own planner process without the standard anchor line.'
+        await self.reg.save_prompt('planner', PromptInput(body=custom, expected_revision=current['prompt_revision']))
+        await self.reg.seed()
+        updated = await self.reg.get('planner')
+        self.assertEqual(updated['prompt'], custom)                   # untouched: no anchor, no marker added
+        self.assertNotIn(METHODOLOGY_MARKER, updated['prompt'])
+        self.assertEqual(updated['prompt_revision'], current['prompt_revision'] + 1)
+
     async def test_zero_budgets_migrate_without_resetting_existing_configuration(self):
         async with self.pool.acquire() as con:
             # Emulate a released positive-only schema and an operator's old values.
