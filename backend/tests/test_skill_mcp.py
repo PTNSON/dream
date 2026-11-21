@@ -21,13 +21,13 @@ class GatedServerKeysTests(unittest.TestCase):
     def setUp(self):
         self.servers = [
             {'key': 'browser', 'name': 'Playwright browser'},
-            {'key': 'pentest-tools', 'name': 'Pentest Tools'},
+            {'key': 'discovery', 'name': 'Pentest Discovery'},
         ]
         self.skills = [
             Skill(name='playwright-cli', description='d', directory='/x', body='',
                   mcps=('Playwright browser',)),
-            Skill(name='web-app-testing', description='d', directory='/x', body='',
-                  mcps=('pentest-tools',)),
+            Skill(name='web-discovery', description='d', directory='/x', body='',
+                  mcps=('discovery',)),
         ]
 
     def test_matches_key_or_display_name(self):
@@ -35,12 +35,12 @@ class GatedServerKeysTests(unittest.TestCase):
             agent_runtime.gated_server_keys(self.servers, {'playwright-cli'}, self.skills),
             {'browser'})
         self.assertEqual(
-            agent_runtime.gated_server_keys(self.servers, {'web-app-testing'}, self.skills),
-            {'pentest-tools'})
+            agent_runtime.gated_server_keys(self.servers, {'web-discovery'}, self.skills),
+            {'discovery'})
         self.assertEqual(
             agent_runtime.gated_server_keys(
-                self.servers, {'playwright-cli', 'web-app-testing'}, self.skills),
-            {'browser', 'pentest-tools'})
+                self.servers, {'playwright-cli', 'web-discovery'}, self.skills),
+            {'browser', 'discovery'})
 
     def test_unknown_skill_gates_nothing(self):
         self.assertEqual(
@@ -55,14 +55,14 @@ class _Named:
 class LockedMcpNamesTests(unittest.TestCase):
     def test_prefix_match_per_server(self):
         tools = [_Named('mcp__browser__navigate'), _Named('mcp__browser__click'),
-                 _Named('mcp__pentest-tools__ffuf_scan'), _Named('record_fact')]
+                 _Named('mcp__discovery__ffuf_scan'), _Named('record_fact')]
         self.assertEqual(agent_runtime.locked_mcp_names(tools, {'browser'}),
                          {'mcp__browser__navigate', 'mcp__browser__click'})
         self.assertEqual(agent_runtime.locked_mcp_names(tools, set()), set())
-        self.assertEqual(agent_runtime.locked_mcp_names(tools, {'browser', 'pentest-tools'}),
+        self.assertEqual(agent_runtime.locked_mcp_names(tools, {'browser', 'discovery'}),
                          {'mcp__browser__navigate', 'mcp__browser__click',
-                          'mcp__pentest-tools__ffuf_scan'})
-        self.assertEqual(agent_runtime.locked_mcp_names(tools, {'pentest'}), set())
+                          'mcp__discovery__ffuf_scan'})
+        self.assertEqual(agent_runtime.locked_mcp_names(tools, {'scan'}), set())
 
 
 class RecordingModel(BaseChatModel):

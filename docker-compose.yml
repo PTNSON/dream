@@ -73,20 +73,39 @@ services:
       - runtime-config:/run/dream
     restart: "no"
 
-  # YAML-declared web pentest CLIs over MCP; reachable by agents via http://pentest-tools:8001/mcp.
-  pentest-tools:
+  # YAML-declared web pentest CLIs over MCP, one image, four category servers;
+  # reachable by agents via http://pentest-{recon,discovery,exploit,scan}:800{1-4}/mcp.
+  pentest-recon:
     build: ./pentest-tools
     image: dream-pentest-tools:local
+    environment:
+      PENTEST_PORT: 8001
+      PENTEST_SERVER_NAME: recon
+      PENTEST_TOOLS_DIR: /opt/pentest-tools/tools-recon
     restart: unless-stopped
 
-  # Second toolset from the same image (fingerprinting, TLS, CORS/CRLF/SSTI,
-  # smuggling, GraphQL, API brute, JS secrets, 403 bypass, open redirects).
-  pentest-extra:
+  pentest-discovery:
     image: dream-pentest-tools:local
     environment:
       PENTEST_PORT: 8002
-      PENTEST_SERVER_NAME: pentest-extra
-      PENTEST_TOOLS_DIR: /opt/pentest-tools/tools-extra
+      PENTEST_SERVER_NAME: discovery
+      PENTEST_TOOLS_DIR: /opt/pentest-tools/tools-discovery
+    restart: unless-stopped
+
+  pentest-exploit:
+    image: dream-pentest-tools:local
+    environment:
+      PENTEST_PORT: 8003
+      PENTEST_SERVER_NAME: exploit
+      PENTEST_TOOLS_DIR: /opt/pentest-tools/tools-exploit
+    restart: unless-stopped
+
+  pentest-scan:
+    image: dream-pentest-tools:local
+    environment:
+      PENTEST_PORT: 8004
+      PENTEST_SERVER_NAME: scan
+      PENTEST_TOOLS_DIR: /opt/pentest-tools/tools-scan
     restart: unless-stopped
 
   api:
@@ -96,9 +115,13 @@ services:
         condition: service_healthy
       bootstrap:
         condition: service_completed_successfully
-      pentest-tools:
+      pentest-recon:
         condition: service_started
-      pentest-extra:
+      pentest-discovery:
+        condition: service_started
+      pentest-exploit:
+        condition: service_started
+      pentest-scan:
         condition: service_started
     environment:
       <<: *agent-environment
