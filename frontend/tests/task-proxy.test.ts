@@ -17,6 +17,13 @@ test("task bridge only exposes the implemented task operations", () => {
     "/api/tasks/9007199254740993/start",
   );
   assert.equal(taskBackendPath(["1", "queue"], "DELETE"), "/api/tasks/1/queue");
+  assert.equal(taskBackendPath(["1", "scope"], "GET"), "/api/tasks/1/scope");
+  assert.equal(taskBackendPath(["1", "scope"], "POST"), "/api/tasks/1/scope");
+  assert.equal(taskBackendPath(["1", "scope", "2"], "DELETE"), "/api/tasks/1/scope/2");
+  assert.equal(taskBackendPath(["1", "traffic", "resend"], "POST"), "/api/tasks/1/traffic/resend");
+  assert.equal(taskBackendPath(["1", "assets"], "POST"), "/api/tasks/1/assets");
+  assert.equal(taskBackendPath(["1", "assets", "2"], "DELETE"), "/api/tasks/1/assets/2");
+  assert.equal(taskBackendPath(["1", "companies"], "POST"), "/api/tasks/1/companies");
   assert.equal(
     taskBackendPath(["1", "jobs", "2"], "GET"),
     "/api/tasks/1/jobs/2",

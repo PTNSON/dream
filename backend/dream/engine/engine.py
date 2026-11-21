@@ -13,6 +13,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import uuid
 from time import monotonic
 from typing import Callable
@@ -43,6 +44,23 @@ def _fmt_goal(body: str, goal: str) -> str:
         return body.format(goal=goal)
     except (KeyError, IndexError, ValueError):
         return body.replace("{goal}", goal)
+
+
+def _infrastructure_failure(error: BaseException) -> bool:
+    """Recognize provider payment/rate errors and refused target connections."""
+    pending = [error]
+    while pending:
+        current = pending.pop()
+        status = getattr(current, 'status_code', None)
+        message = str(current).lower()
+        if status in (402, 429) or re.search(r'(?<!\d)(?:402|429)(?!\d)', message) or any(marker in message for marker in (
+            'payment required', 'rate limit',
+            'econnrefused', 'connection refused', 'connecterror: [errno 111]')):
+            return True
+        pending.extend(getattr(current, 'exceptions', ()))
+        if current.__cause__:
+            pending.append(current.__cause__)
+    return False
 
 # domain_tool_factory(store, intent_id) -> list[BaseTool]
 DomainFactory = Callable[[Store, int], list]
@@ -77,12 +95,45 @@ class Engine:
         self._settle_deadline: float | None = None
         self._planner_lock = asyncio.Lock()
         self._planner_task: asyncio.Task | None = None
+        self._infra_failures = 0
+        self._infra_tripped = False
         # Background cold-graph compaction (Weaver minor/major): maintain runs sync per
         # round; the LLM fold runs off the hot path, one at a time, with a cooldown.
         self._compactor = ColdCompactor(
             store, params=ColdParams(r=CONFIG.cold_fold_rounds, k=max(2, CONFIG.cold_fold_min)),
             n=CONFIG.cold_minor_threshold, m=CONFIG.cold_major_threshold,
             max_fold=CONFIG.cold_fold_max, should_stop=self._stop.is_set)
+
+    async def _record_infrastructure_failure(self, error: BaseException) -> None:
+        if not _infrastructure_failure(error):
+            self._infra_failures = 0
+            return
+        self._infra_failures += 1
+        if self._infra_failures < 3 or self._infra_tripped:
+            return
+        await self._pause_for_infrastructure(
+            f"Repeated provider or target connection failure: {str(error)[:300]}")
+
+    async def _pause_for_infrastructure(self, reason: str) -> None:
+        if self._infra_tripped:
+            return
+        self._infra_tripped = True
+        log.error("[circuit-breaker] pausing task %s: %s", self.store.exp_id, reason)
+        if isinstance(self.store, Store) and getattr(self.store, 'pool', None) is not None:
+            from ..task_control import request_control
+            try:
+                await request_control(self.store.pool, self.store.exp_id, 'pause', reason)
+            except Exception:
+                log.exception("[circuit-breaker] could not persist pause request")
+        self._stop_execution(reason)
+
+    async def _check_target_refusals(self) -> None:
+        if not isinstance(self.store, Store) or self._infra_tripped:
+            return
+        refusal = await self.store.recent_target_refusals()
+        if refusal:
+            await self._pause_for_infrastructure(
+                f"Target {refusal[0]} refused {refusal[1]} connections within two minutes")
 
     def _wrapup_budget(self) -> float:
         if self._settle_deadline is None:
@@ -303,8 +354,9 @@ class Engine:
         """Restore worker conversations; pending tools no longer require manual skip."""
         for iid in owner.candidates:
             intent = await self.store.node_detail(iid)
+            assets = await self.store.assets_by_ids((intent.get('payload') or {}).get('asset_ids') or [])
             worker = agents.build_worker_agent(self.store, iid, 'recovery', self._domain(iid),
-                self._intent_dir(iid), self._worker_system(intent), skill_names=self._skills_worker)
+                self._intent_dir(iid), self._worker_system(intent, assets), skill_names=self._skills_worker)
             config = {'configurable': {'thread_id': f'intent-{iid}'}}
             try:
                 async with asyncio.timeout(10):
@@ -470,14 +522,16 @@ class Engine:
             self._planner_task = task
             try:
                 await asyncio.wait_for(task, budget)
+                self._infra_failures = 0
             except asyncio.TimeoutError:
                 log.warning("[planner] round stopped at its time limit (final=%s)", final)
             except asyncio.CancelledError:
                 if asyncio.current_task().cancelling():
                     raise
                 # The deadline/terminal coordinator cancelled this round, not its loop.
-            except Exception:
+            except Exception as error:
                 log.exception("planner round failed")
+                await self._record_infrastructure_failure(error)
             finally:
                 control.stopped = True
                 self._planner_task = None
@@ -555,6 +609,7 @@ class Engine:
             await invoke_agent(self._planner, {"messages": [HumanMessage(prompt)]}, store=self.store,
                                role="planner", phase="final" if self._settling else f"round-{self._round}",
                                config={"recursion_limit": recursion_limit(CONFIG.max_turns)})
+            await self._check_target_refusals()
         except GraphRecursionError:
             log.warning("[planner] round %d hit step budget", self._round)
 
@@ -615,7 +670,8 @@ class Engine:
                 state, reason = 'exhausted', 'original intent time budget expired'
                 return
             overview = await self.store.context_overview() if issubclass(type(self.store), Store) else await self.store.graph_overview()
-            system_prompt = self._worker_system(intent)
+            assets = await self.store.assets_by_ids((intent.get('payload') or {}).get('asset_ids') or [])
+            system_prompt = self._worker_system(intent, assets)
             worker = agents.build_worker_agent(
                 self.store, iid, name, self._domain(iid), self._intent_dir(iid), system_prompt,
                 skill_names=self._skills_worker,
@@ -641,6 +697,8 @@ class Engine:
                             inputs = {"messages": [HumanMessage(self._worker_input(overview))]}
                         await invoke_agent(worker, inputs, store=self.store, role="worker", node_id=iid,
                                            phase='resume' if resuming else 'run', config=config, durability='sync')
+                await self._check_target_refusals()
+                self._infra_failures = 0
                 # A run finishing after the cutoff is not a normally completed intent.
                 if not control.active():
                     state, reason = "exhausted", "run budget ended"
@@ -656,6 +714,7 @@ class Engine:
         except Exception as e:  # noqa: BLE001
             state, reason = "blocked", str(e)[:200]
             log.exception("[%s] intent #%d errored", name, iid)
+            await self._record_infrastructure_failure(e)
         finally:
             await self._save_intent_state(name, intent, state, reason)
 
@@ -740,7 +799,7 @@ class Engine:
                          "advancing intent; otherwise zero is fine. Do not duplicate existing intents.")
         return self._constraints + "\n".join(parts)
 
-    def _worker_system(self, intent: dict) -> str:
+    def _worker_system(self, intent: dict, assets: list[dict] | None = None) -> str:
         """Role + operating constraints + PINNED intent mandate — rebuilt each run, never
         compacted (the mandate is pinned in the system prompt for exactly this reason)."""
         payload = intent.get("payload") or {}
@@ -748,6 +807,7 @@ class Engine:
             "\n\n[Your assigned intent — the ONLY task for this run; execute it, record facts, "
             "then stop]:\n"
             f"{json.dumps(payload, ensure_ascii=False)}\n"
+            f"Target asset details: {json.dumps(assets or [], ensure_ascii=False, default=str)}\n"
             f"Your intent id is {intent['id']} (already bound to record_fact / report_finding).\n"
             "Pass only the relevant asset_ids from this intent or insert_asset to those tools; "
             "omitting asset_ids creates no asset anchors.\n"

@@ -6,6 +6,7 @@ from typing import Callable, Optional
 from langchain_core.tools import StructuredTool
 
 from ..storage import Store
+from .traffic import make_traffic_tools
 from ..agent_logging import current_agent_session
 from .finding_evidence import make_finding_evidence_tools
 
@@ -38,9 +39,6 @@ def make_retester_tools(store: Store, finding_id: int, domain_tools: list,
         observations = await store.retest_observations(finding_id, sid)
         return {'session_id': sid, 'total': len(observations), 'observations': observations[-10:]}
 
-    async def traffic_get(evidence_id: int) -> dict:
-        """Read historical HTTP evidence in this task; it cannot prove the new retest."""
-        return await store.get_evidence(evidence_id) or {'error': 'evidence not found in this task'}
 
     async def conclude_retest(conclusion: str, detail: str = '', test_event_id: Optional[int] = None,
                               control_event_id: Optional[int] = None, auth_event_id: Optional[int] = None,
@@ -63,7 +61,6 @@ def make_retester_tools(store: Store, finding_id: int, domain_tools: list,
     return [
         StructuredTool.from_function(coroutine=get_retest_context, name='get_retest_context'),
         StructuredTool.from_function(coroutine=get_retest_observations, name='get_retest_observations'),
-        StructuredTool.from_function(coroutine=traffic_get, name='traffic_get'),
         StructuredTool.from_function(coroutine=conclude_retest, name="conclude_retest",
             description="Save one retest verdict with fresh probe IDs and prerequisite checks, then stop."),
-    ] + make_finding_evidence_tools(store, finding_id) + domain_tools
+    ] + make_traffic_tools(store) + make_finding_evidence_tools(store, finding_id) + domain_tools

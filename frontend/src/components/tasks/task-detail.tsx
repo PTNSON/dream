@@ -12,7 +12,6 @@ import { taskRequest, useTaskResource } from "@/lib/task-client";
 import { dateTime, taskActions, taskState, type Task } from "@/lib/task-types";
 import { TaskShell } from "./task-shell";
 import {
-  TaskButton,
   TaskConfirmation,
   TaskEmpty,
   TaskError,
@@ -21,8 +20,7 @@ import {
 } from "./task-ui";
 import { TaskOverview, TaskFindings, TaskReport } from "./task-panels";
 import { SessionWorkspace } from "./session-workspace";
-import { compactNumber, runtime, statusLabels } from "@/lib/task-types";
-import workspace from "./workspace.module.css";
+import { Button, buttonVariants } from "../ui/button";
 import styles from "./tasks.module.css";
 
 const TaskGraph = dynamic(
@@ -85,7 +83,6 @@ export function TaskDetail({ id }: { id: string }) {
     else url.searchParams.set("tab", value);
     window.history.replaceState(window.history.state, "", url);
   }
-  const summary = useTaskResource<Task>(`/${id}/summary`);
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState(false);
@@ -122,138 +119,63 @@ export function TaskDetail({ id }: { id: string }) {
       setPending(null);
     }
   }
-  return (
-    <TaskShell detail>
-      <div className={`${styles.heading} ${workspace.detailHeading}`}>
-        <div>
-          <Link href="/tasks" className={styles.back}>
-            <ArrowLeftIcon size={14} aria-hidden="true" />
-            All tasks
-          </Link>
-          <h1 className={styles.detailTitle} title={task?.goal}>
-            {task?.goal ?? `Task #${id}`}
-          </h1>
-          <p>
-            #{id} · {task?.description || "Agent task"}
-          </p>
-        </div>
-        <div className={styles.actions}>
+  const header = (
+    <>
+      <div className="flex min-w-0 flex-wrap items-center gap-2 pl-9">
+        <Link href="/tasks" aria-label="All tasks" title="All tasks"
+          className={buttonVariants({ variant: "ghost", size: "icon-sm" })}>
+          <ArrowLeftIcon size={14} aria-hidden="true" />
+        </Link>
+        <h1 className="min-w-[7rem] flex-1 truncate text-sm font-semibold" title={task?.goal}>
+          {task?.goal ?? "Task #" + id}
+        </h1>
+        <div className="ml-auto flex max-w-full basis-full flex-wrap items-center justify-end gap-1.5 sm:basis-auto sm:shrink-0">
+          <code className="hidden rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground sm:inline">{id}</code>
           {task && <TaskStatus value={taskState(task)} />}
-          <TaskButton
-            disabled={resource.loading}
-            aria-label="Refresh task"
-            onClick={resource.reload}
-          >
+          <Button size="icon-sm" variant="ghost" disabled={resource.loading} aria-label="Refresh task" onClick={resource.reload}>
             <ArrowClockwiseIcon size={15} aria-hidden="true" />
-          </TaskButton>
-          {task &&
-            taskActions(task).map((action) => (
-              <TaskButton
-                key={action}
+          </Button>
+          {task && taskActions(task).map((action) => {
+            const Icon = action === "pause" ? PauseIcon : action === "stop" ? StopIcon : action === "queue" ? XIcon : PlayIcon;
+            return (
+              <Button key={action} size="sm"
+                variant={action === "stop" || action === "queue" ? "outline" : "default"}
                 disabled={Boolean(pending) || Boolean(resource.error)}
-                variant={
-                  action === "stop"
-                    ? "danger"
-                    : action === "queue"
-                      ? "secondary"
-                      : "primary"
-                }
-                onClick={() =>
-                  action === "stop" ? setConfirm(true) : void control(action)
-                }
-              >
-                {action === "pause" ? (
-                  <PauseIcon size={14} aria-hidden="true" />
-                ) : action === "stop" ? (
-                  <StopIcon size={14} aria-hidden="true" />
-                ) : action === "queue" ? (
-                  <XIcon size={14} aria-hidden="true" />
-                ) : (
-                  <PlayIcon size={14} aria-hidden="true" />
-                )}
+                onClick={() => action === "stop" ? setConfirm(true) : void control(action)}>
+                <Icon size={14} aria-hidden="true" />
                 {pending === action ? "Requesting…" : actionLabels[action]}
-              </TaskButton>
-            ))}
+              </Button>
+            );
+          })}
         </div>
       </div>
+      {task?.description && <p className="truncate text-xs text-muted-foreground" title={task.description}>{task.description}</p>}
+    </>
+  );
+  const feedback = (
+    <>
       {task && taskState(task) === "paused" && task.deadline_at && (
-        <p className={styles.help}>
-          Task deadline: {dateTime(task.deadline_at)}. Time spent paused counts
-          toward the deadline. Resuming after it expires records a timeout.
-        </p>
+        <p className={styles.help}>Task deadline {dateTime(task.deadline_at)}. Time spent paused counts toward the deadline.</p>
       )}
-      <TaskError message={resource.error} />
+      <TaskError message={resource.error ?? error} />
       {resource.error && resource.data && (
-        <p className={styles.help}>
-          Showing the last successful snapshot. Controls are unavailable until
-          the connection recovers.
-        </p>
+        <p className={styles.help}>Showing the last successful snapshot. Controls are unavailable until the connection recovers.</p>
       )}
-      <TaskError message={error} />
-      {task && !["graph", "coverage"].includes(tab) && (
-        <div className={workspace.runStrip} data-state={taskState(task)}>
-          <div className={workspace.runState}>
-            <span className={workspace.liveDot} />
-            <strong>
-              {taskState(task) === "running"
-                ? "Engine running"
-                : taskState(task) === "paused"
-                  ? "Engine paused"
-                  : task.status === "open"
-                    ? "Engine checkpoint"
-                    : "Run finished"}
-            </strong>
-            <span>
-              {task.status === "open"
-                ? (task.phase ?? "Not initialized")
-                : (statusLabels[task.status] ?? task.status)}
-            </span>
-          </div>
-          <div>
-            <span>Goals</span>
-            <strong>
-              {summary.data
-                ? `${summary.data.goals_met}/${summary.data.goals_total}`
-                : "—"}
-            </strong>
-          </div>
-          <div>
-            <span>Workers</span>
-            <strong>
-              {summary.data?.running_workers ?? "—"} active
-              {task.workers ? ` / ${task.workers} slots` : ""}
-            </strong>
-          </div>
-          <div>
-            <span>Findings</span>
-            <strong>{summary.data?.findings ?? "—"} confirmed</strong>
-          </div>
-          <div>
-            <span>Runtime</span>
-            <strong>{runtime(task.started_at, task.ended_at)}</strong>
-          </div>
-          <div>
-            <span>Tokens</span>
-            <strong>
-              {summary.data?.usage
-                ? compactNumber(
-                    summary.data.usage.input_tokens +
-                      summary.data.usage.output_tokens,
-                  )
-                : "—"}
-            </strong>
-          </div>
-        </div>
-      )}
-      <TaskError message={summary.error} />
+    </>
+  );
+  return (
+    <TaskShell detail>
       {task ? (
         <TaskTabs
           value={tab}
           onValueChange={selectTab}
+          header={header}
+          feedback={feedback}
           tabs={[
             {
               value: "sessions",
               label: "Session",
+              fill: true,
               content: <SessionWorkspace id={id} task={task} />,
             },
             {
@@ -264,6 +186,7 @@ export function TaskDetail({ id }: { id: string }) {
             {
               value: "graph",
               label: "Exploration paths",
+              fill: true,
               content: <TaskGraph id={id} />,
             },
             {
@@ -288,7 +211,8 @@ export function TaskDetail({ id }: { id: string }) {
             },
             {
               value: "coverage",
-              label: "Asset coverage",
+              label: "Asset coverage graph",
+              fill: true,
               content: <TaskCoverageGraph id={id} />,
             },
             {
@@ -299,11 +223,15 @@ export function TaskDetail({ id }: { id: string }) {
           ]}
         />
       ) : (
-        <TaskEmpty
-          title={resource.loading ? "Loading task…" : "Task unavailable"}
-        >
-          Check the connection or return to the task list.
-        </TaskEmpty>
+        <>
+          <header className="border-b px-4 py-2.5 lg:px-6">{header}</header>
+          <div className="px-4 py-4 lg:px-6">
+            {feedback}
+            <TaskEmpty title={resource.loading ? "Loading task…" : "Task unavailable"}>
+              Check the connection or return to the task list.
+            </TaskEmpty>
+          </div>
+        </>
       )}
       <TaskConfirmation
         open={confirm}

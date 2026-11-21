@@ -44,6 +44,7 @@ def fake_store():
     store.cold_maintain = AsyncMock(return_value={})
     store.read_todos = AsyncMock(return_value=[])
     store.append_activity = AsyncMock()
+    store.recent_target_refusals = AsyncMock(return_value=None)
     store.cas_intent_state = AsyncMock(return_value=True)
     store.facts_yielded = AsyncMock(return_value=[])
     store.claim_next = AsyncMock(return_value=None)

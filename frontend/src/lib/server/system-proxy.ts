@@ -7,17 +7,17 @@ const id = "[1-9][0-9]{0,18}";
 const maxSkillArchive = 10 * 1024 * 1024;
 const routes: Record<string, RegExp> = {
   GET: new RegExp(
-    `^(?:catalog|stats|agents(?:/${key}(?:/prompts|/triggers)?)?|profiles|mcp|tools|skills(?:/${key}(?:/file|/usage)?)?|assets(?:/graph|/${id}(?:/neighbors|/tasks)?)?|findings(?:/(?:meta|groups|asset-tree|export|${id}))?|events/(?:history|cursor)|intercept/(?:scope|rules|approvals(?:/(?:history|pending|${id}))?)|asset-blocks|notifications/(?:settings|deliveries))$`,
+    `^(?:traffic(?:/hosts|/export)?|catalog|stats|agents(?:/${key}(?:/prompts|/triggers)?)?|profiles|mcp|tools|skills(?:/${key}(?:/file|/usage)?)?|assets(?:/graph|/list|/${id}(?:/neighbors|/tasks)?)?|companies|findings(?:/(?:meta|groups|asset-tree|export|${id}))?|events/(?:history|cursor)|intercept/(?:scope|rules|approvals(?:/(?:history|pending|${id}))?)|asset-blocks|notifications/(?:settings|deliveries))$`,
   ),
   POST: new RegExp(
-    `^(?:agents|agents/${key}/prompt/reset|agents/${key}/triggers|mcp/${key}/discover|skills(?:/upload|/${key}/(?:file|directory))?|asset-blocks|intercept/(?:rules|approvals/${id}/decide))$`,
+    `^(?:agents|agents/${key}/prompt/reset|agents/${key}/triggers|mcp/${key}/discover|skills(?:/upload|/${key}/(?:file|directory))?|asset-blocks|companies(?:/${id}/scope)?|intercept/(?:rules|approvals/${id}/decide))$`,
   ),
   PUT: new RegExp(
-    `^(?:profiles|mcp|agents/${key}/(?:config|prompt|bindings|triggers/${id})|skills/${key}/(?:file|meta|visibility)|intercept/(?:scope|rules/${id})|asset-blocks/${id}|notifications/settings)$`,
+    `^(?:profiles|mcp|agents/${key}/(?:config|prompt|bindings|triggers/${id})|skills/${key}/(?:file|meta|visibility)|intercept/(?:scope|rules/${id})|asset-blocks/${id}|companies/${id}|assets/${id}/company|notifications/settings)$`,
   ),
   PATCH: new RegExp(`^(?:tools/[A-Za-z][A-Za-z0-9_-]{0,199}|intercept/rules/${id}|asset-blocks/${id})$`),
   DELETE: new RegExp(
-    `^(?:(?:agents|profiles|mcp)/${key}|skills/${key}(?:/file)?|agents/${key}/triggers/${id}|intercept/rules/${id}|asset-blocks/${id})$`,
+    `^(?:traffic/hosts|(?:agents|profiles|mcp)/${key}|skills/${key}(?:/file)?|agents/${key}/triggers/${id}|intercept/rules/${id}|asset-blocks/${id}|companies/${id}(?:/scope/${id})?)$`,
   ),
 };
 
@@ -76,7 +76,7 @@ export async function proxySystem(request: NextRequest, parts: string[]) {
       if (!archive)
         return NextResponse.json({ detail: "Archive exceeds 10 MiB." }, { status: 413, headers });
       body = archive;
-    } else if (["POST", "PUT", "PATCH"].includes(request.method)) {
+    } else if (["POST", "PUT", "PATCH"].includes(request.method) || (request.method === "DELETE" && parts[0] === "traffic")) {
       const raw = await request.text();
       if (raw.length > (skillFileWrite ? 1_210_000 : 230000))
         return NextResponse.json(
@@ -97,6 +97,10 @@ export async function proxySystem(request: NextRequest, parts: string[]) {
       process.env.DREAM_API_URL ?? "http://127.0.0.1:8000"
     ).replace(/\/$/, "");
     const url = new URL(target, backend);
+    if (parts[0] === "traffic" && request.method === "DELETE") {
+      const taskId = request.nextUrl.searchParams.get("task_id");
+      if (taskId) url.searchParams.set("task_id", taskId);
+    }
     if (zipUpload) {
       for (const key of ["filename", "overwrite"]) {
         const value = request.nextUrl.searchParams.get(key);
@@ -132,6 +136,7 @@ export async function proxySystem(request: NextRequest, parts: string[]) {
             "edge_cursor",
             "direction",
             "days",
+            "host", "contains", "body_contains", "method", "resp_min", "resp_max", "sort",
           ].includes(key)
         )
           url.searchParams.set(key, value);
@@ -147,6 +152,13 @@ export async function proxySystem(request: NextRequest, parts: string[]) {
         ...(body ? { "Content-Type": zipUpload ? "application/zip" : "application/json" } : {}),
       },
     });
+    if (result.ok && target === "/api/traffic/export") {
+      return new NextResponse(result.body, {
+        status: result.status,
+        headers: { ...headers, "Content-Type": "application/json", "X-Content-Type-Options": "nosniff",
+          "Content-Disposition": result.headers.get("content-disposition") ?? 'attachment; filename="dream-traffic.har"' },
+      });
+    }
     const raw = await result.text();
     if (!result.ok) {
       let detail = "Could not complete this configuration change.";
@@ -176,9 +188,10 @@ export async function proxySystem(request: NextRequest, parts: string[]) {
         },
       );
     }
+    const disposition = result.headers.get("content-disposition");
     return NextResponse.json(raw ? parseTaskJSON(raw) : {}, {
       status: result.status,
-      headers,
+      headers: { ...headers, ...(disposition ? { "Content-Disposition": disposition } : {}) },
     });
   } catch {
     return NextResponse.json(

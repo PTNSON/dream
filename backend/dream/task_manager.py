@@ -32,7 +32,8 @@ class TaskQueue:
     def __init__(self, pool):
         self.pool = pool
 
-    async def create(self, goal, description='', *, workers=None, start=False, source_task_ids=None):
+    async def create(self, goal, description='', *, workers=None, start=False, source_task_ids=None,
+                     company_ids=None, seed_first_intent=False):
         workers = CONFIG.workers if workers is None else workers
         validate_workers(workers)
         if not isinstance(goal, str) or not goal.strip() or len(goal) > 100000 or '\x00' in goal:
@@ -43,8 +44,16 @@ class TaskQueue:
             task_id = await con.fetchval('INSERT INTO explorations(goal,description) VALUES($1,$2) RETURNING id', goal, description)
             from .storage.sources import insert_sources
             await insert_sources(con, task_id, source_task_ids)
+            from .storage.companies import insert_task_companies
+            await insert_task_companies(con, task_id, company_ids)
             await con.execute("INSERT INTO exploration_nodes(exploration_id,kind,payload,state) VALUES($1,'begin',$2,'open')",
                               task_id, {'goal': goal})
+            if seed_first_intent:
+                await con.execute(
+                    "INSERT INTO exploration_nodes(exploration_id,kind,payload,state,priority) "
+                    "VALUES($1,'intent',$2,'open',100)", task_id,
+                    {"summary": "Complete the task objective: " + goal, "asset_ids": [],
+                     "seed_first_intent": True})
             await con.execute("INSERT INTO task_executions(exploration_id,state,mode,workers) VALUES($1,'draft','bootstrap',$2)", task_id, workers)
             if start:
                 await self._enqueue(con, task_id, workers)
@@ -70,7 +79,8 @@ class TaskQueue:
         runtime = await con.fetchrow('SELECT version,phase,workdir FROM task_runtime WHERE exploration_id=$1', task_id)
         mode = 'bootstrap'
         if not runtime or (runtime['version'] == 0 and runtime['phase'] == 'legacy'):
-            if await con.fetchval("SELECT EXISTS(SELECT 1 FROM exploration_nodes WHERE exploration_id=$1 AND kind<>'begin')", task_id):
+            if await con.fetchval("SELECT EXISTS(SELECT 1 FROM exploration_nodes WHERE exploration_id=$1 "
+                                  "AND kind<>'begin' AND NOT (kind='intent' AND payload->>'seed_first_intent'='true'))", task_id):
                 raise RecoveryRequired('legacy task has graph data without a durable ready run; bootstrap is unsafe')
         if runtime and not (runtime['version'] == 0 and runtime['phase'] == 'legacy'):
             if runtime['version'] != 1 or runtime['phase'] != 'ready':

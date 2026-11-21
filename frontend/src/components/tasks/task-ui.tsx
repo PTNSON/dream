@@ -22,6 +22,7 @@ import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
 import { CaretUpDownIcon } from "@phosphor-icons/react/dist/csr/CaretUpDown";
 import { DashboardButton } from "../ui/dashboard-controls";
+import { TabsList, TabsTrigger } from "../ui/tabs";
 import { statusLabels } from "@/lib/task-types";
 import styles from "./tasks.module.css";
 
@@ -225,39 +226,33 @@ export function TaskCheckbox({
 export function TaskTabs({
   value,
   onValueChange,
+  header,
+  feedback,
   tabs,
 }: {
   value: string;
   onValueChange: (value: string) => void;
-  tabs: { value: string; label: ReactNode; content: ReactNode }[];
+  header: ReactNode;
+  feedback: ReactNode;
+  tabs: { value: string; label: ReactNode; content: ReactNode; fill?: boolean }[];
 }) {
+  const fill = tabs.find((tab) => tab.value === value)?.fill;
   return (
-    <Tabs.Root
-      value={value}
-      onValueChange={onValueChange}
-      activationMode="manual"
-      className={styles.tabs}
-    >
-      <Tabs.List aria-label="Task sections" className={styles.tabList}>
+    <Tabs.Root value={value} onValueChange={onValueChange} activationMode="manual" className={styles.detailTabs} data-fill={fill}>
+      <header className="sticky top-0 z-10 flex min-w-0 shrink-0 flex-col gap-2 border-b bg-background/95 px-4 py-2.5 backdrop-blur lg:px-6">
+        {header}
+        <TabsList aria-label="Task sections">
+          {tabs.map((tab) => <TabsTrigger key={tab.value} value={tab.value}>{tab.label}</TabsTrigger>)}
+        </TabsList>
+      </header>
+      <div className={`${styles.detailBody} p-4 lg:p-6`}>
+        {feedback}
         {tabs.map((tab) => (
-          <Tabs.Trigger
-            className={styles.tab}
-            key={tab.value}
-            value={tab.value}
-          >
-            {tab.label}
-          </Tabs.Trigger>
+          <Tabs.Content className={styles.detailPanel} key={tab.value} value={tab.value} tabIndex={-1}>
+            {tab.content}
+          </Tabs.Content>
         ))}
-      </Tabs.List>
-      {tabs.map((tab) => (
-        <Tabs.Content
-          className={styles.tabContent}
-          key={tab.value}
-          value={tab.value}
-        >
-          {tab.content}
-        </Tabs.Content>
-      ))}
+      </div>
     </Tabs.Root>
   );
 }

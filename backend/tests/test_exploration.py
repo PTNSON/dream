@@ -58,14 +58,14 @@ class ExplorationTests(unittest.IsolatedAsyncioTestCase):
             return tuple([await con.fetchval(f"SELECT count(*) FROM {table}") for table in (
                 "exploration_nodes", "exploration_edges", "exploration_anchors")])
 
-    async def assert_coverage(self, tested, total=3):
+    async def assert_coverage(self, tested, total=6):
         overview = await self.store.graph_overview()
         self.assertEqual(overview["coverage"], {
             "in_scope": total, "tested": tested,
             "pct": round(tested / total * 100, 1) if total else 0.0,
         })
 
-    async def test_explicit_fact_and_finding_only_conclude_selected_assets(self):
+    async def test_only_fact_anchors_mark_selected_assets_tested(self):
         await self.assert_coverage(0)
         fact = await self.store.record_fact(self.intent, "A concluded", asset_ids=[self.assets[0]])
         self.assertEqual(await self.anchors(fact), self.assets[:1])
@@ -73,10 +73,10 @@ class ExplorationTests(unittest.IsolatedAsyncioTestCase):
         finding = await self.store.report_finding(
             self.intent, "B issue", asset_ids=[self.assets[1], self.assets[1]])
         self.assertEqual(await self.anchors(finding), self.assets[1:2])
-        await self.assert_coverage(2)
-        # Multiple results on one asset count once; C still has no conclusion.
+        await self.assert_coverage(1)
+        # Multiple facts on one asset count once; C remains untested.
         fact2 = await self.store.record_fact(self.intent, "A more detail", asset_ids=[self.assets[0]] * 2)
-        await self.assert_coverage(2)
+        await self.assert_coverage(1)
         self.assertEqual(await self.store.facts_yielded(self.intent), [fact, fact2])
         edges = await self.edges()
         self.assertIn((self.intent, "yields", fact), edges)
@@ -116,7 +116,7 @@ class ExplorationTests(unittest.IsolatedAsyncioTestCase):
                     with self.assertRaisesRegex(ValueError, "not an intent in this task"):
                         await write(intent, "invalid", asset_ids=self.assets[:1])
                     self.assertEqual(await self.counts(), before)
-        await self.assert_coverage(0)
+        await self.assert_coverage(0, total=8)
 
     async def test_task_assets_scope_members_and_new_discoveries_are_accepted(self):
         # Results may concern another intent's asset in this task, not just the source intent.
@@ -129,10 +129,10 @@ class ExplorationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.anchors(finding), self.assets[:1])
         async with self.pool.acquire() as con:
             scope_id = await con.fetchval(
-                "SELECT asset_id FROM task_scope WHERE exploration_id=$1", self.store.exp_id)
+                "SELECT asset_id FROM task_scope WHERE exploration_id=$1 AND asset_id IS NOT NULL", self.store.exp_id)
         scoped = await self.store.record_fact(empty_intent, "scope result", asset_ids=[scope_id])
         self.assertEqual(await self.anchors(scoped), [scope_id])
-        await self.assert_coverage(3, total=5)
+        await self.assert_coverage(2, total=7)
 
     async def test_anchor_failure_rolls_back_node_yields_and_all_anchors(self):
         for write in (self.store.record_fact, self.store.report_finding):
@@ -162,7 +162,7 @@ class ExplorationTests(unittest.IsolatedAsyncioTestCase):
         finding = await tools["report_finding"].ainvoke({"title": "B", "asset_ids": self.assets[1:2]})
         self.assertTrue(finding.startswith("finding #"), finding)
         self.assertEqual(notifications, ["B"])
-        await self.assert_coverage(2)
+        await self.assert_coverage(1)
         before = await self.counts()
         for name, args in (("record_fact", {"summary": "invalid"}),
                            ("report_finding", {"title": "invalid"})):
@@ -173,7 +173,7 @@ class ExplorationTests(unittest.IsolatedAsyncioTestCase):
         async with self.pool.acquire() as con:
             self.assertEqual(await con.fetchval("SELECT count(*) FROM activity"), 2)
 
-    async def test_coverage_scope_and_task_denominator_unchanged(self):
+    async def test_coverage_unions_scope_matching_and_task_anchored_assets(self):
         outside = await self.store.insert_asset(
             "endpoint", {"url": "https://outside.test/path"}, owner_node=self.intent)
         subdomain = await self.store.insert_asset(
@@ -183,9 +183,9 @@ class ExplorationTests(unittest.IsolatedAsyncioTestCase):
         await other.insert_asset(
             "endpoint", {"url": "https://example.test/other"}, owner_node=other_intent)
         await self.store.record_fact(self.intent, "outside result", asset_ids=[outside])
-        await self.assert_coverage(0, total=4)
+        await self.assert_coverage(1, total=11)
         await self.store.report_finding(self.intent, "subdomain result", asset_ids=[subdomain])
-        await self.assert_coverage(1, total=4)
+        await self.assert_coverage(1, total=11)
 
     async def test_derived_from_fact_to_intent_spawns_and_yields_unchanged(self):
         goal = await self.store.add_goal("goal")

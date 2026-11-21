@@ -3,11 +3,12 @@
 import { useState, type ReactNode } from "react";
 import Link from "next/link";
 import { ArrowLeft, Box, GitBranch, ShieldAlert } from "lucide-react";
-import { useTaskResource } from "@/lib/task-client";
+import { toast } from "sonner";
+import { taskRequest, useTaskResource } from "@/lib/task-client";
 import { dateTime } from "@/lib/task-types";
 import { SeverityBadge } from "../severity-badge";
 import { RecordedJSON, TaskMarkdown } from "../tasks/task-panels";
-import { Button, ErrorMessage, Sheet, Tag } from "../system/system-ui";
+import { Button, Check, ErrorMessage, Sheet, Tag } from "../system/system-ui";
 import { GovernanceEmpty, GovernanceTabs } from "../system/governance-ui";
 import { severities, useFindingRead, type FindingAsset, type FindingState } from "./findings-data";
 import { FindingStateBadge } from "./findings-table";
@@ -29,6 +30,7 @@ type Binding = {
   content?: unknown;
 };
 type EvidencePage = { bindings: Binding[]; next_after_position: number | null };
+type TrafficRow = { id: string; method: string; url: string; status: number | null };
 type RetestPage = { retests: { id: string; conclusion: string; detail: string | null; created_at: string; finalized: boolean }[];
   next_after_id: string | null };
 const reportLabels = { missing: "No report", unversioned: "Unversioned", current: "Current", stale: "Out of date" };
@@ -126,11 +128,82 @@ function FindingEvidence({ taskId, findingId }: { taskId: string; findingId: str
   const path = "/" + taskId + "/findings/" + findingId + "/evidence";
   const [pages, setPages] = useState([-1]);
   const [selected, setSelected] = useState<Binding | null>(null);
+  const [removing, setRemoving] = useState<string | null>(null);
   const evidence = useTaskResource<EvidencePage>(path + "?limit=20&after_position=" + pages.at(-1), 0);
   const snapshot = useTaskResource<EvidencePage>(selected ? path + "/" + selected.id : null, 0);
+  const [picker, setPicker] = useState(false);
+  const [pickerRows, setPickerRows] = useState<TrafficRow[] | null>(null);
+  const [pickerSelected, setPickerSelected] = useState<Set<string>>(() => new Set());
+  const [pickerError, setPickerError] = useState<string | null>(null);
+  const [pickerBusy, setPickerBusy] = useState(false);
   const next = evidence.data?.next_after_position;
   const rows = evidence.data?.bindings ?? [];
-  return <DetailCard title="Bound evidence">
+
+  function openPicker() {
+    setPicker(true);
+    setPickerRows(null);
+    setPickerError(null);
+    setPickerSelected(new Set());
+    void taskRequest<{ traffic: TrafficRow[] }>(
+      `/${taskId}/traffic?limit=100&sort=time&order=desc`,
+    )
+      .then((result) => setPickerRows(result.traffic ?? []))
+      .catch((cause) =>
+        setPickerError(
+          cause instanceof Error ? cause.message : "Could not load traffic.",
+        ),
+      );
+  }
+
+  async function addEvidence() {
+    if (pickerSelected.size === 0) return;
+    setPickerBusy(true);
+    setPickerError(null);
+    try {
+      await taskRequest(`/${taskId}/findings/${findingId}/evidence`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          traffic_refs: [...pickerSelected].map((id) => ({
+            traffic_id: Number(id),
+          })),
+        }),
+      });
+      toast.success(
+        `Attached ${pickerSelected.size} exchange${pickerSelected.size === 1 ? "" : "s"} to this finding`,
+      );
+      setPicker(false);
+      evidence.reload();
+    } catch (cause) {
+      setPickerError(
+        cause instanceof Error ? cause.message : "Could not attach evidence.",
+      );
+    } finally {
+      setPickerBusy(false);
+    }
+  }
+
+  async function removeBinding(binding: Binding) {
+    setRemoving(binding.id);
+    try {
+      await taskRequest(`/${taskId}/findings/${findingId}/evidence/${binding.id}`, {
+        method: "DELETE",
+      });
+      toast.success("Evidence unlinked from this finding");
+      if (selected?.id === binding.id) setSelected(null);
+      evidence.reload();
+    } catch (cause) {
+      toast.error(
+        cause instanceof Error ? cause.message : "Could not remove evidence.",
+      );
+    } finally {
+      setRemoving(null);
+    }
+  }
+
+  return <DetailCard title="Bound evidence" action={
+    <Button onClick={openPicker}>Add evidence</Button>
+  }>
     <ErrorMessage message={evidence.error} />
     {rows.map((item) => {
       const summary = item.summary;
@@ -139,7 +212,13 @@ function FindingEvidence({ taskId, findingId }: { taskId: string; findingId: str
         <div><strong>{label} #{item.source_id} <Tag>{item.role}</Tag></strong>
           <p>{item.note || (summary?.url ? [summary.method, summary.status, summary.url].filter(Boolean).join(" ") : "Saved activity evidence")}</p>
         </div>
-        <Button onClick={() => setSelected(item)}>Inspect</Button>
+        <div className={shared.inline}>
+          <Button onClick={() => setSelected(item)}>Inspect</Button>
+          <Button variant="danger" disabled={removing === item.id}
+            onClick={() => void removeBinding(item)}>
+            {removing === item.id ? "Removing…" : "Remove"}
+          </Button>
+        </div>
       </div>;
     })}
     {!rows.length && !evidence.error && <p className={css.muted}>{evidence.loading ? "Loading evidence…" : "No evidence bound to this finding."}</p>}
@@ -153,6 +232,36 @@ function FindingEvidence({ taskId, findingId }: { taskId: string; findingId: str
         <ErrorMessage message={snapshot.error} />
         {snapshot.loading ? <p role="status">Loading snapshot…</p> :
           snapshot.data?.bindings[0] && <RecordedJSON value={snapshot.data.bindings[0].content} />}
+      </div>
+    </Sheet>
+    <Sheet open={picker} onClose={() => setPicker(false)} title="Add evidence"
+      description="Attach saved HTTP exchanges from this task to the finding. The originals stay stored; snapshots are preserved even if traffic is later removed.">
+      <div className={css.pickerBody}>
+        <ErrorMessage message={pickerError} />
+        {!pickerRows ? <p className={css.muted}>{pickerError ? "Could not load traffic." : "Loading task traffic…"}</p> :
+          pickerRows.length === 0 ? <p className={css.muted}>No saved traffic in this task.</p> :
+          <div className={css.pickerList}>
+            {pickerRows.map((row) => (
+              <div key={row.id} className={css.pickerRow}>
+                <Check checked={pickerSelected.has(row.id)}
+                  onCheckedChange={(value) => setPickerSelected((previous) => {
+                    const nextSet = new Set(previous);
+                    if (value) nextSet.add(row.id); else nextSet.delete(row.id);
+                    return nextSet;
+                  })}
+                  label={<span className={css.pickerLabel}>
+                    <Tag tone="violet">{row.method}</Tag>
+                    <Tag tone={row.status != null && row.status >= 400 ? "red" : "green"}>{row.status ?? "—"}</Tag>
+                    <span className={css.pickerUrl}>{row.url}</span>
+                  </span>} />
+              </div>
+            ))}
+          </div>}
+        <div className={shared.actions}>
+          <Button disabled={pickerSelected.size === 0 || pickerBusy} onClick={() => void addEvidence()}>
+            {pickerBusy ? "Attaching…" : `Attach (${pickerSelected.size})`}
+          </Button>
+        </div>
       </div>
     </Sheet>
   </DetailCard>;

@@ -165,17 +165,14 @@ class ApplicationReads(GraphReader):
                     'next_after_id':str(rows[limit-1]['id']) if len(rows)>limit and not reverse else None,
                     'next_before_id':str(rows[limit-1]['id']) if len(rows)>limit and reverse else None}
 
-    async def traffic(self,task_id,*,after_id=0,limit=100,q='',node_id=None,method=None,status=None):
+    async def traffic(self,task_id=None,*,after_id=0,limit=100,q='',node_id=None,method=None,status=None,**filters):
         _nonnegative(after_id,'after_id');_limit(limit,'limit')
         if len(q)>200:raise ValueError('q is too long')
         if node_id is not None:validate_id(node_id,'node_id')
         async with self._snapshot(task_id) as con:
             if node_id is not None and not await con.fetchval('SELECT EXISTS(SELECT 1 FROM exploration_nodes WHERE exploration_id=$1 AND id=$2)',task_id,node_id):raise GraphNotFound('node not found')
-            rows=await con.fetch("SELECT id,node_id,method,url,status,created_at,char_length(request->>'body') AS request_length,char_length(response->>'body') AS response_length "
-                "FROM evidence WHERE exploration_id=$1 AND id>$2 AND ($3::bigint IS NULL OR node_id=$3) AND ($4::text IS NULL OR upper(method)=upper($4)) "
-                "AND ($5::int IS NULL OR status=$5) AND (COALESCE(url,'') ILIKE $6 OR COALESCE(response->>'body','') ILIKE $6) ORDER BY id LIMIT $7",
-                task_id,after_id,node_id,method,status,literal_contains(q),limit+1)
-            return self._items(rows,limit,'traffic')
+            return await Store(_ConnectionPool(con),task_id).traffic_page(after_id=after_id,limit=limit,q=q,
+                node_id=node_id,method=method,status=status,**filters)
 
     async def traffic_detail(self,task_id,evidence_id):
         validate_id(evidence_id,'evidence_id')
@@ -209,7 +206,16 @@ class ApplicationReads(GraphReader):
 
     async def report(self,task_id,format='json'):
         validate_id(task_id,'task_id')
-        if format not in ('json','md'):raise ValueError('format must be json or md')
+        if format not in ('json','md','summary'):raise ValueError('format must be json, md, or summary')
+        if format == 'summary':
+            async with self._snapshot(task_id) as con:
+                task = await con.fetchrow('SELECT id,goal FROM explorations WHERE id=$1', task_id)
+                findings = await con.fetch(
+                    "SELECT id,state,payload->>'severity' AS severity,payload->>'title' AS title,"
+                    "payload->>'summary' AS summary,payload->>'detail' AS detail FROM exploration_nodes "
+                    "WHERE exploration_id=$1 AND kind='finding' AND state='confirmed' ORDER BY id DESC", task_id)
+                coverage = await Store(_ConnectionPool(con), task_id)._coverage(con)
+            return report.render_summary(dict(task), coverage, [dict(finding) for finding in findings])
         # Report assembly intentionally reads full saved evidence snapshots and
         # therefore uses SHARE locks. One RR transaction gives a coherent export.
         async with self.pool.acquire() as con,con.transaction(isolation='repeatable_read'):

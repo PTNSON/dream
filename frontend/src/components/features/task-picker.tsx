@@ -36,18 +36,20 @@ export function TaskPicker({
   value,
   onChange,
   label = "Choose a task",
+  emptyLabel = "Select task…",
 }: {
   tasks: Task[];
   value: string | null;
   onChange: (id: string) => void;
   label?: string;
+  emptyLabel?: string;
 }) {
   return (
     <DashboardSelect
       label={label}
       value={value ?? ""}
       options={[
-        { value: "", label: "Select task…" },
+        { value: "", label: emptyLabel },
         ...tasks.map((task) => ({
           value: String(task.id),
           label: `#${task.id} — ${task.goal.slice(0, 60)}`,

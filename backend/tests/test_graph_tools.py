@@ -92,6 +92,7 @@ class PlannerContextToolTests(unittest.IsolatedAsyncioTestCase):
         store.node_detail = AsyncMock(return_value={"id": 7, "parents": [3]})
         store.list_findings = AsyncMock(return_value=[])
         store.list_assets = AsyncMock(return_value=[])
+        store.list_untested_assets = AsyncMock(return_value={"assets": [], "total": 0})
         for factory in (lambda: make_planner_tools(store),
                         lambda: make_worker_graph_tools(store, 10, "worker")):
             tools = {t.name: t for t in factory()}
@@ -102,6 +103,7 @@ class PlannerContextToolTests(unittest.IsolatedAsyncioTestCase):
             store.get_worker_trace.assert_awaited_with(7, 0, 20, "", [41])
             store.node_detail.assert_awaited_with(7)
         tools = {t.name: t for t in make_planner_tools(store)}
+        self.assertEqual((await tools["list_untested_assets"].ainvoke({"page": 1, "page_size": 10}))["total"], 0)
         self.assertEqual(await tools["get_worker_output"].ainvoke({"intent_id": 7}),
                          {"final_text": "saved"})
         store.get_worker_trace.side_effect = ValueError("wrong task")

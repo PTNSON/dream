@@ -21,6 +21,11 @@ See [verification and WSL operation](run.md).
 Docker also bundles headless Chromium, Playwright MCP/CLI and the full
 `playwright-cli` skill for Workers. See [browser setup, isolation and verification](docs/BROWSER_RUNTIME.md).
 
+The recording proxy now preserves full text/binary bodies, duplicate headers,
+task-scoped body paging, host/port filters, raw downloads and HAR export. Finding
+snapshots retain their captured bytes after traffic cleanup. See
+[traffic capture and Weaver comparison](docs/TRAFFIC_PROXY_2026-11-21.md).
+
 To execute agents, copy `.env.example` to `.env`, set your model and provider key,
 then run the command again. Opening the UI itself does not require a provider key.
 Provider keys are not included. Agents without an assigned registry profile use the

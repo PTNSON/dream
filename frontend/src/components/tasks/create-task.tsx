@@ -1,7 +1,8 @@
 "use client";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { taskRequest } from "@/lib/task-client";
+import { systemRequest } from "@/lib/system-client";
 import type { Task } from "@/lib/task-types";
 import { DashboardSelect } from "../ui/dashboard-controls";
 import { TaskButton, TaskCheckbox, TaskDialog, TaskError } from "./task-ui";
@@ -22,9 +23,16 @@ export function CreateTask({
   const [workers, setWorkers] = useState("1");
   const [start, setStart] = useState(false);
   const [sources, setSources] = useState<string[]>([]);
+  const [companies, setCompanies] = useState<{ id: string; name: string }[]>([]);
+  const [companyIds, setCompanyIds] = useState<string[]>([]);
+  const [seedFirstIntent, setSeedFirstIntent] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const lock = useRef(false);
+  useEffect(() => {
+    if (open) void systemRequest<{ id: string; name: string }[]>("companies")
+      .then(setCompanies).catch(() => setCompanies([]));
+  }, [open]);
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     if (lock.current || !goal.trim()) return;
@@ -40,6 +48,8 @@ export function CreateTask({
           workers: Number(workers),
           start,
           source_task_ids: sources,
+          company_ids: companyIds,
+          seed_first_intent: seedFirstIntent,
         }),
       });
       onOpenChange(false);
@@ -144,6 +154,22 @@ export function CreateTask({
             </span>
           </div>
         )}
+        {companies.length > 0 && <div className={styles.field}>
+          <span className={styles.fieldLabel}>Companies in scope</span>
+          <div className={styles.sourceList}>
+            {companies.map((company) => <TaskCheckbox key={company.id}
+              checked={companyIds.includes(company.id)} disabled={pending}
+              onCheckedChange={(checked) => setCompanyIds((ids) => checked
+                ? [...ids, company.id] : ids.filter((id) => id !== company.id))}
+              label={company.name} />)}
+          </div>
+        </div>}
+        <details className={styles.field}>
+          <summary>Advanced settings</summary>
+          <TaskCheckbox checked={seedFirstIntent} onCheckedChange={setSeedFirstIntent}
+            disabled={pending} label="Dispatch first intent directly" />
+          <span className={styles.help}>Starts one objective intent before the first planner round.</span>
+        </details>
         <TaskCheckbox
           checked={start}
           onCheckedChange={setStart}

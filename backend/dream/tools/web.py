@@ -22,9 +22,6 @@ from ..proxy import proxy_httpx
 from ..scope import origin
 from ._spill import spill
 
-_MAX_BODY = 50_000  # cap stored in evidence; the model sees a spilled head+pointer
-
-
 async def _in_scope(store, url: str) -> tuple[bool, str]:
     if store is None:
         return False, "No task scope is available; HTTP requests are blocked."
@@ -66,15 +63,22 @@ def make_web_tools(store, intent_id: Optional[int], workdir: str) -> list:
                         await store.record_evidence(
                             method=req.method, url=str(req.url), status=resp.status_code,
                             request={"method": req.method, "url": str(req.url), "headers": dict(req.headers),
+                                     "header_pairs": list(req.headers.multi_items()),
                                      "body": req.content.decode("utf-8", errors="replace")},
                             response={"status": resp.status_code, "headers": dict(resp.headers),
-                                      "body": resp.text[:_MAX_BODY]}, node_id=intent_id)
+                                      "body_representation": "decoded",
+                                      "header_pairs": list(resp.headers.multi_items()),
+                                      "body": resp.text}, node_id=intent_id,
+                            request_body=req.content, response_body=resp.content)
                     if resp.next_request is None:
                         break
                     req = resp.next_request  # HTTPX preserves redirect method/cookie/auth semantics.
                 else:
                     return {"error": "redirect limit exceeded (20)"}
         except Exception as e:  # noqa: BLE001
+            if isinstance(e, httpx.ConnectError) and "refused" in str(e).lower() and hasattr(store, "append_activity"):
+                await store.append_activity("web", "target_unreachable", origin(url),
+                                            str(e)[:500], node_id=intent_id)
             return {"error": str(e)}
         full = resp.text
         return {"url": str(resp.url), "status": resp.status_code,

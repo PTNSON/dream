@@ -86,6 +86,11 @@ class FindingEvidenceMixin:
                 'INSERT INTO finding_evidence_snapshots(id,exploration_id,source_kind,source_id,content) '
                 'VALUES($1,$2,$3,$4,$5) ON CONFLICT(id) DO NOTHING',
                 sid, self.exp_id, ref['source_kind'], ref['source_id'], content)
+            if ref['source_kind'] == 'traffic':
+                for sha in sorted({content.get(side, {}).get('capture', {}).get('sha256')
+                                   for side in ('request', 'response')} - {None}):
+                    await con.execute('INSERT INTO finding_evidence_bodies(snapshot_id,sha256) '
+                                      'VALUES($1,$2) ON CONFLICT DO NOTHING', sid, sha)
         position = await con.fetchval(
             'SELECT COALESCE(max(position)+1,0) FROM finding_evidence_bindings WHERE finding_id=$1', finding_id)
         added = 0
@@ -108,6 +113,31 @@ class FindingEvidenceMixin:
         async with self.pool.acquire() as con:
             async with con.transaction():
                 return await self._bind_finding_evidence(con, finding_id, traffic_refs, trace_refs, expected_version)
+
+    async def unbind_finding_evidence(self, finding_id, binding_id):
+        validate_id(binding_id, 'binding_id')
+        async with self.pool.acquire() as con:
+            async with con.transaction():
+                await self._finding_evidence_node(con, finding_id, lock=True)
+                row = await con.fetchrow(
+                    'SELECT id,snapshot_id FROM finding_evidence_bindings WHERE id=$1 AND finding_id=$2',
+                    binding_id, finding_id)
+                if not row:
+                    raise ValueError('binding not found on this finding in this task')
+                await con.execute('DELETE FROM finding_evidence_bindings WHERE id=$1', binding_id)
+                # A snapshot with no bindings left pins nothing; its body pins cascade away.
+                await con.execute('DELETE FROM finding_evidence_snapshots s WHERE id=$1 '
+                                  'AND NOT EXISTS (SELECT 1 FROM finding_evidence_bindings b WHERE b.snapshot_id=s.id)',
+                                  row['snapshot_id'])
+                # Reclaim bytes no live evidence or remaining snapshot still references.
+                await con.execute('SELECT pg_advisory_xact_lock(1729386721)')
+                await con.execute('DELETE FROM traffic_bodies b WHERE NOT EXISTS '
+                                  '(SELECT 1 FROM evidence e WHERE e.request_body_sha=b.sha256 OR e.response_body_sha=b.sha256) '
+                                  'AND NOT EXISTS (SELECT 1 FROM finding_evidence_bodies f WHERE f.sha256=b.sha256)')
+                version = await con.fetchval(
+                    'UPDATE exploration_nodes SET evidence_version=evidence_version+1,updated_at=now() WHERE id=$1 RETURNING evidence_version',
+                    finding_id)
+        return {'finding_id': finding_id, 'version': version, 'removed': 1}
 
     async def get_finding_evidence(self, finding_id, binding_id=None, *, after_position=-1, limit=50):
         if binding_id is not None:

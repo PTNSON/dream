@@ -42,10 +42,11 @@ export function GovernanceEmpty({ icon, title, children }: {
   </div>;
 }
 
-export function GovernanceTable({ label, headers, children }: {
+export function GovernanceTable({ label, headers, children, className = "" }: {
   label: string; headers: (string | { label: string; content: ReactNode })[]; children: ReactNode;
+  className?: string;
 }) {
-  return <div className={css.tableScroll} tabIndex={0} role="region" aria-label={label}>
+  return <div className={`${css.tableScroll} ${className}`.trim()} tabIndex={0} role="region" aria-label={label}>
     <table className={css.table}>
       <thead><tr>{headers.map((header) => typeof header === "string"
         ? <th key={header} scope="col">{header}</th>

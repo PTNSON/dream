@@ -23,6 +23,8 @@ import { GraphInspector, nodeColors, useTaskGraph } from "./task-graphs";
 import styles from "./workspace.module.css";
 
 const assetTypes = [
+  { key: "scope_root", name: "Task root", Icon: GlobeIcon, size: 44 },
+  { key: "company", name: "Company", Icon: GraphIcon, size: 40 },
   { key: "root_domain", name: "Root domain", Icon: GlobeIcon, size: 38 },
   { key: "subdomain", name: "Subdomain", Icon: GraphIcon, size: 30 },
   { key: "ip", name: "IP", Icon: HardDrivesIcon, size: 28 },
@@ -52,13 +54,38 @@ export function TaskCoverageGraph({ id }: { id: string }) {
     graphRef = useRef<Graph | null>(null),
     applyRef = useRef<() => void>(() => {});
   const visible = useMemo(
-    () =>
-      visibleCoverage(
-        resource.data?.nodes ?? [],
-        resource.data?.edges ?? [],
-        expanded,
-      ),
-    [resource.data, expanded],
+    () => {
+      const assets = resource.data?.nodes ?? [];
+      if (!assets.length) return visibleCoverage([], [], expanded);
+      const edges = resource.data?.edges ?? [];
+      const byId = new Map(assets.map((asset) => [asset.id, asset]));
+      const incoming = new Set(edges.map((edge) => edge.dst));
+      const companyIds = [...new Set(assets.map((asset) => asset.company_id)
+        .filter((value): value is string | number => value !== null && value !== undefined))];
+      const companyNames = new Map(assets.filter((asset) => asset.company_id && asset.company_name)
+        .map((asset) => [String(asset.company_id), asset.company_name!]));
+      const root = `scope-root:${id}`;
+      const connectors: GraphNode[] = [{ id: root, kind: "asset", state: "context",
+        type: "scope_root", label: "Task scope", in_scope: false, context_only: true }];
+      const connectorEdges = [] as { src: string; dst: string; rel: string }[];
+      for (const companyId of companyIds) {
+        const company = `company:${companyId}`;
+        connectors.push({ id: company, kind: "asset", state: "context", type: "company",
+          label: companyNames.get(String(companyId)) ?? `Company #${companyId}`, in_scope: false, context_only: true });
+        connectorEdges.push({ src: root, dst: company, rel: "contains" });
+      }
+      for (const asset of assets) {
+        const parentInCompany = edges.some((edge) => edge.dst === asset.id &&
+          byId.get(edge.src)?.company_id === asset.company_id);
+        if (asset.company_id && !parentInCompany) {
+          connectorEdges.push({ src: `company:${asset.company_id}`, dst: asset.id, rel: "owns" });
+        } else if (!asset.company_id && !incoming.has(asset.id)) {
+          connectorEdges.push({ src: root, dst: asset.id, rel: "contains" });
+        }
+      }
+      return visibleCoverage([...connectors, ...assets], [...connectorEdges, ...edges], expanded);
+    },
+    [resource.data, expanded, id],
   );
   const current = useRef(visible);
   current.current = visible;
@@ -278,7 +305,7 @@ export function TaskCoverageGraph({ id }: { id: string }) {
           );
           const group = current.current.groups.find((g) => g.id === key);
           if (group) setFold(group);
-          else {
+          else if (!key.startsWith("company:") && !key.startsWith("scope-root:")) {
             const node = current.current.nodes.find((n) => n.id === key);
             if (node) setSelected(node);
           }
@@ -402,8 +429,8 @@ export function TaskCoverageGraph({ id }: { id: string }) {
             </span>
           </div>
           <small>
-            Drag nodes · Scroll to zoom. “+” groups expand on click. Tested = an
-            anchored fact or finding.
+            Drag nodes · Scroll to zoom. “+” groups expand on click. Tested = a
+            fact anchored in this task.
           </small>
         </div>
         {!visible.nodes.length && (
@@ -447,7 +474,7 @@ export function TaskCoverageGraph({ id }: { id: string }) {
           </TaskButton>
         </div>
         <span className={styles.canvasCaption}>
-          {visible.nodes.length} assets shown
+          {visible.nodes.filter((node) => !node.id.startsWith("company:") && !node.id.startsWith("scope-root:")).length} assets shown
           {visible.groups.length
             ? ` · ${visible.groups.length} collapsed groups`
             : ""}{" "}

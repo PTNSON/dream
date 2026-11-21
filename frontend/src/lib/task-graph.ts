@@ -4,6 +4,9 @@ export type GraphNode = Node & {
   priority?: number;
   type?: string;
   canonical_key?: string;
+  company_id?: string | number | null;
+  company_name?: string | null;
+  inherited?: boolean;
   direct?: boolean;
   context_only?: boolean;
   in_scope?: boolean;

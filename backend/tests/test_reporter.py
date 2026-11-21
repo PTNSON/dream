@@ -314,7 +314,7 @@ class ReporterPostgresTests(unittest.IsolatedAsyncioTestCase):
             markdown = await runner.synthesize_finding_report(self.store, self.finding)
         self.assertEqual(markdown, MARKDOWN.strip())
         self.assertEqual(set(model.bound_tools), {
-            "get_finding_detail", "update_finding_report", "search_worker_traces", "traffic_search", "traffic_get", "get_finding_evidence"})
+            "get_finding_detail", "update_finding_report", "search_worker_traces", "traffic_search", "traffic_get", "traffic_blob", "get_finding_evidence"})
         tool_messages = [m for m in model.seen_messages if isinstance(m, ToolMessage)]
         self.assertEqual(len(tool_messages), 5)
         self.assertIn("full recorded ownership validation output", str(tool_messages))

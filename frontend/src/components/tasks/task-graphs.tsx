@@ -71,6 +71,8 @@ export const nodeColors: Record<string, string> = {
   ip: "#4d8291",
   service: "#b5801e",
   endpoint: "#cb475b",
+  company: "#667789",
+  scope_root: "#64748b",
 };
 export function useTaskGraph(id: string, assets = false) {
   const [data, setData] = useState<GraphData | null>(null);

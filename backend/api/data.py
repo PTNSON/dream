@@ -30,8 +30,11 @@ async def nodes(task_id:int,request:Request,after_id:AfterID=0,limit:PageSize=10
     return await read(request).nodes(task_id,after_id=after_id,limit=limit,kind=kind,state=state,severity=severity,q=q,before_id=before_id,latest=latest)
 
 @router.get('/tasks/{task_id}/traffic')
-async def traffic(task_id:int,request:Request,after_id:AfterID=0,limit:PageSize=100,q:str='',node_id:int|None=None,method:str|None=None,status:int|None=None):
-    return await read(request).traffic(task_id,after_id=after_id,limit=limit,q=q,node_id=node_id,method=method,status=status)
+async def traffic(task_id:int,request:Request,after_id:AfterID=0,limit:PageSize=100,q:str='',node_id:int|None=None,method:str|None=None,status:str|None=None,
+                  host:str='',contains:str='',body_contains:str='',resp_min:int|None=None,resp_max:int|None=None,
+                  page:int|None=None,sort:str='id',order:str='asc'):
+    return await read(request).traffic(task_id,after_id=after_id,limit=limit,q=q,node_id=node_id,method=method,status=status,
+        host=host,contains=contains,body_contains=body_contains,resp_min=resp_min,resp_max=resp_max,page=page,sort=sort,order=order)
 
 @router.get('/tasks/{task_id}/traffic/{evidence_id}')
 async def traffic_detail(task_id:int,evidence_id:int,request:Request):return await read(request).traffic_detail(task_id,evidence_id)
@@ -54,7 +57,9 @@ async def report(task_id:int,request:Request,format:str='json',download:bool=Fal
     import json
     content=json.dumps(jsonable_encoder(data),ensure_ascii=False) if format=='json' else data
     headers={'Cache-Control':'no-store'}
-    if download:headers['Content-Disposition']=f'attachment; filename="report-{task_id}.{format}"'
+    if download:
+        filename = f'report-{task_id}-summary.md' if format == 'summary' else f'report-{task_id}.{format}'
+        headers['Content-Disposition'] = f'attachment; filename="{filename}"'
     return Response(content,media_type='application/json' if format=='json' else 'text/markdown',headers=headers)
 
 @router.get('/tasks/{task_id}/artifacts')

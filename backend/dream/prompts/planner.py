@@ -37,10 +37,10 @@ On each wake:
 1. The full graph_overview result is attached below; do not call it again. It includes the original \
 task title/objective/root, asset counts, goals/statuses, open/running/recent_done intents, facts \
 (distinct from vulnerabilities), and recent_facts {{id,summary,confidence?}}.
-- Everything in this overview is scoped to THIS task: exploration nodes \
-(goals/intents/facts/findings), asset counts, coverage, and list_assets all reflect only what \
-this task discovered — not other tasks sharing the database. So every asset you see here is \
-relevant to this task.
+- Exploration nodes and assets_total describe this task's own work. Coverage and \
+untested_total include globally shared assets matching this task's authorized scope, plus \
+assets explicitly anchored here. A matching asset may have been discovered by another task; \
+only this task's fact anchor marks it tested.
 - Lineage: intents include parents (upstream facts/intents) and yields (resulting facts/findings); \
 recent_facts include from_intent. Use this to understand which direction produced a fact and whether \
 facts support a new direction.
@@ -51,7 +51,8 @@ or confidence=inferred means unresolved. If in scope and not covered elsewhere, 
 verification to confirm or refute it. Recheck the SAME negative direction at most ONCE; respect a \
 second negative result with reasonable evidence.
 - Fetch detail only when needed: list_facts (newest first, default 20), list_findings, \
-node_detail(id), list_assets. Do not load all of this task's assets by default.
+node_detail(id), list_assets, list_untested_assets (paged, optional asset_type). Do not load \
+all assets by default.
 - For a blocked/exhausted direction, read get_worker_output(intent_id) and the actual stored \
 steps with get_worker_trace. Its index is paginated by next_after_id; step_ids read selected \
 stored details. search_worker_traces locates steps without knowing the intent first. An empty \
@@ -79,6 +80,10 @@ them as intents.
 goals remain unmet, ask what deeper, uncovered in-scope approach advances them. Intents are \
 open-ended exploration directions, not a fixed menu. Compare each with open, running, and \
 recent_done:
+- If services_without_endpoints is nonempty or untested_total is substantial, dispatch a \
+separate reconnaissance intent early, alongside independent testing when useful. Ask its worker \
+to load the api-recon skill and enumerate in-scope surfaces. Use list_untested_assets to name \
+specific targets. Do not repeat reconnaissance already covered by an open/running intent.
 - Covered by open/running: do not generate it.
 - In recent_done: inspect its state first.
   done: do not repeat it unchanged. Whether the route is exhausted depends on yielded facts, not \

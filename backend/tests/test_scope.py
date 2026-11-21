@@ -178,11 +178,11 @@ class ScopePostgresTests(unittest.IsolatedAsyncioTestCase):
             "http://app.example.test:3000/Admin", "http://app.example.test:3001/Admin",
             "http://sub.app.example.test:3000/Admin", "https://app.example.test:3000/Admin")]
         await self.store.record_fact(intent, "one bounded result", asset_ids=ids)
-        self.assertEqual((await self.store.graph_overview())["coverage"], {"in_scope": 1, "tested": 1, "pct": 100.0})
+        self.assertEqual((await self.store.graph_overview())["coverage"], {"in_scope": 5, "tested": 4, "pct": 80.0})
         await self.store.add_task_scope("cidr", "192.0.2.7/24")
         await self.store.insert_asset("endpoint", {"url": "http://192.0.2.8:8080/x"}, intent)
         await self.store.insert_asset("endpoint", {"url": "http://192.0.3.8:8080/x"}, intent)
-        self.assertEqual((await self.store.graph_overview())["coverage"], {"in_scope": 2, "tested": 1, "pct": 50.0})
+        self.assertEqual((await self.store.graph_overview())["coverage"], {"in_scope": 10, "tested": 4, "pct": 40.0})
         self.assertTrue((await self.store.scope_policy()).allows_url("http://192.0.2.8:8080/x"))
 
     async def test_typed_rules_are_task_local_and_union_on_same_asset(self):
@@ -217,7 +217,7 @@ class ScopePostgresTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(upper, old_id)
         self.assertNotEqual(lower, upper)
         await self.store.record_fact(intent, "only upper path observed", asset_ids=[upper])
-        self.assertEqual((await self.store.graph_overview())["coverage"], {"in_scope": 2, "tested": 1, "pct": 50.0})
+        self.assertEqual((await self.store.graph_overview())["coverage"], {"in_scope": 5, "tested": 1, "pct": 20.0})
 
     async def test_ambiguous_legacy_keys_are_not_merged_or_reassigned(self):
         intent = await self.store.add_intent("legacy duplicates")

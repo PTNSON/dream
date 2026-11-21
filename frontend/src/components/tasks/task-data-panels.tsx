@@ -1,7 +1,11 @@
 "use client";
-import { useMemo, useRef, useState } from "react";
-import type { ColumnDef } from "@tanstack/react-table";
-import { ArrowClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowClockwise";
+import { useCallback, useRef, useState } from "react";
+import * as Tabs from "@radix-ui/react-tabs";
+import { Plus, Trash2 } from "lucide-react";
+import { systemRequest } from "@/lib/system-client";
+import { Button } from "../ui/button";
+import { TabsList } from "../ui/tabs";
+import { AssetSearch, AssetTable, AssetTypeTabs, useAssetInventory, type Asset, type AssetType, type ReadAssets } from "../features/asset-inventory";
 import { taskRequest, useTaskResource } from "@/lib/task-client";
 import {
   dateTime,
@@ -22,7 +26,7 @@ import {
   TaskStatus,
   TaskTable,
 } from "./task-ui";
-import { GraphInspector, nodeColors, useTaskGraph } from "./task-graphs";
+import { GraphInspector, nodeColors } from "./task-graphs";
 import { RecordedJSON } from "./task-panels";
 import base from "./tasks.module.css";
 import styles from "./workspace.module.css";
@@ -140,138 +144,97 @@ export function BroadcastBoard({ id }: { id: string }) {
 }
 
 export function TestAssets({ id }: { id: string }) {
-  const resource = useTaskGraph(id, true),
-    [type, setType] = useState("all"),
-    [query, setQuery] = useState(""),
-    [selected, setSelected] = useState<GraphNode | null>(null);
-  const direct = (resource.data?.nodes ?? []).filter((n) => !n.context_only);
-  const rows = direct.filter(
-    (n) =>
-      (type === "all" || n.type === type) &&
-      `${n.label} ${n.canonical_key}`
-        .toLowerCase()
-        .includes(query.toLowerCase()),
-  );
-  const columns = useMemo<ColumnDef<GraphNode>[]>(
-    () => [
-      {
-        id: "asset",
-        accessorFn: (n) => n.label,
-        header: "Asset",
-        cell: ({ row }) => (
-          <button
-            className={styles.assetLink}
-            onClick={() => setSelected(row.original)}
-          >
-            {row.original.label}
-            <small>
-              #{row.original.id} · {row.original.canonical_key}
-            </small>
-          </button>
-        ),
-      },
-      {
-        accessorKey: "type",
-        header: "Type",
-        cell: (info) => String(info.getValue()).replaceAll("_", " "),
-      },
-      {
-        id: "scope",
-        header: "Scope",
-        cell: ({ row }) => (
-          <TaskStatus
-            value={row.original.in_scope ? "In scope" : "Out of scope"}
-          />
-        ),
-      },
-      {
-        id: "tested",
-        header: "Coverage",
-        cell: ({ row }) => (
-          <TaskStatus
-            value={
-              row.original.tested
-                ? "Tested"
-                : row.original.coverage_eligible
-                  ? "Untested"
-                  : "Not targeted"
-            }
-          />
-        ),
-      },
-      { accessorKey: "intent_count", header: "Intents" },
-      { accessorKey: "fact_count", header: "Facts" },
-      { accessorKey: "finding_count", header: "Findings" },
-    ],
-    [],
-  );
+  const [type, setType] = useState<AssetType>("root_domain");
+  const [query, setQuery] = useState("");
+  const [selected, setSelected] = useState<GraphNode | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [removing, setRemoving] = useState<Asset | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const read = useCallback<ReadAssets>((query, signal) => taskRequest("/" + id + "/assets?" + query, { signal }), [id]);
+  const inventory = useAssetInventory(read, type, query);
+
+  async function change(asset: Asset, action: "add" | "remove") {
+    setBusy(true);
+    setError(null);
+    try {
+      await taskRequest("/" + id + "/assets" + (action === "remove" ? "/" + asset.id : ""), {
+        method: action === "add" ? "POST" : "DELETE",
+        ...(action === "add" ? { body: JSON.stringify({ asset_id: asset.id }) } : {}),
+      });
+      setAdding(false);
+      setRemoving(null);
+      if (action === "add") {
+        setType(asset.type);
+        setQuery("");
+      }
+      inventory.reset();
+      inventory.reload();
+    } catch (cause) {
+      setError((cause as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  const total = inventory.counts && Object.values(inventory.counts).reduce((sum, count) => sum + count, 0);
+
   return (
-    <Card className={base.card}>
-      <div className={base.toolbar}>
+    <section className="flex min-w-0 flex-col gap-3">
+      <header className="flex flex-wrap items-start justify-between gap-2">
         <div>
-          <DashboardSearch
-            aria-label="Search task assets"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search task assets"
-          />
-          <DashboardSelect
-            label="Asset type"
-            value={type}
-            onValueChange={setType}
-            options={[
-              "all",
-              "root_domain",
-              "subdomain",
-              "ip",
-              "service",
-              "endpoint",
-            ].map((t) => ({
-              value: t,
-              label:
-                t === "all"
-                  ? `All assets (${direct.length})`
-                  : `${t.replaceAll("_", " ")} (${direct.filter((n) => n.type === t).length})`,
-            }))}
-          />
+          <h2 className="text-sm font-semibold">Test assets</h2>
+          <p className="text-xs text-muted-foreground">{total !== null ? "Total linked to this task: " + total + " assets" : "Assets linked to this task"}</p>
         </div>
-        <TaskButton onClick={resource.reload} disabled={resource.loading}>
-          <ArrowClockwiseIcon size={14} />
-          Refresh
-        </TaskButton>
-      </div>
-      <TaskError message={resource.error} />
-      <TaskTable label="Task assets" rows={rows} columns={columns} />
-      {!rows.length && (
-        <TaskEmpty
-          title={
-            resource.loading ? "Loading assets…" : "No matching task assets"
-          }
-        >
-          Assets linked by the engine or task scope appear here.
-        </TaskEmpty>
-      )}
-      {resource.data && !resource.data.complete && (
-        <div className={base.toolbar}>
-          <span>
-            Partial asset list · {resource.data.nodes.length}/
-            {resource.data.total_nodes} graph nodes loaded, including context
-            ancestors.
-          </span>
-          <TaskButton onClick={resource.loadMore}>Load more assets</TaskButton>
+        <Button size="sm" onClick={() => { setError(null); setAdding(true); }}><Plus /> Add test assets</Button>
+      </header>
+      <TaskError message={inventory.error} />
+      <Tabs.Root value={type} className="flex min-w-0 flex-col gap-2"
+        onValueChange={(value) => { setType(value as AssetType); setQuery(""); inventory.reset(); }}>
+        <TabsList aria-label="Test asset categories"><AssetTypeTabs counts={inventory.counts} /></TabsList>
+        <Tabs.Content value={type} className="flex min-w-0 flex-col gap-2 outline-none">
+          <AssetSearch label="Search task assets" value={query} onChange={(value) => { setQuery(value); inventory.reset(); }} />
+          <AssetTable label="Test assets" type={type} inventory={inventory}
+            onInspect={(asset) => setSelected({ ...asset, kind: "asset", state: "" })}
+            action={(asset) => asset.manually_linked && (
+              <Button size="icon-sm" variant="ghost" className="text-muted-foreground hover:text-red-600"
+                aria-label={"Detach " + asset.label} onClick={() => { setError(null); setRemoving(asset); }}>
+                <Trash2 />
+              </Button>
+            )} />
+        </Tabs.Content>
+      </Tabs.Root>
+      {adding && <TaskAssetPicker onClose={() => setAdding(false)} onAdd={(asset) => void change(asset, "add")} busy={busy} error={error} />}
+      <TaskDialog open={!!removing} onOpenChange={(open) => { if (!open) setRemoving(null); }}
+        title="Detach test asset" description={removing?.label ?? ""} pending={busy}>
+        <TaskError message={error} />
+        <div className="mt-4 flex justify-end gap-2">
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => setRemoving(null)}>Cancel</Button>
+          <Button size="sm" variant="destructive" disabled={busy} onClick={() => removing && void change(removing, "remove")}>Detach</Button>
         </div>
-      )}
-      <div className={styles.graphFooter}>
-        Tested means an anchored fact or finding exists; it does not measure
-        testing completeness.
+      </TaskDialog>
+      <GraphInspector id={id} node={selected} assets onClose={() => setSelected(null)} />
+    </section>
+  );
+}
+
+const readGlobalAssets: ReadAssets = (query, signal) => systemRequest("assets/list?" + query, { signal });
+
+function TaskAssetPicker({ onClose, onAdd, busy, error }: {
+  onClose: () => void;
+  onAdd: (asset: Asset) => void; busy: boolean; error: string | null;
+}) {
+  const [query, setQuery] = useState("");
+  const inventory = useAssetInventory(readGlobalAssets, null, query);
+  return (
+    <TaskDialog open onOpenChange={(open) => { if (!open) onClose(); }} title="Add test assets"
+      description="Choose an existing asset from the inventory." sheet pending={busy}>
+      <div className="flex flex-col gap-3">
+        <AssetSearch label="Search inventory" value={query} onChange={(value) => { setQuery(value); inventory.reset(); }} />
+        <TaskError message={error ?? inventory.error} />
+        <AssetTable label="Available assets" type={null} inventory={inventory} showCompany
+          action={(asset) => <Button size="sm" variant="outline" disabled={busy} aria-label={"Link " + asset.label} onClick={() => onAdd(asset)}>Link</Button>} />
       </div>
-      <GraphInspector
-        id={id}
-        node={selected}
-        assets
-        onClose={() => setSelected(null)}
-      />
-    </Card>
+    </TaskDialog>
   );
 }
 

@@ -325,10 +325,12 @@ export function EditorTabs({
   tabs,
   value,
   onChange,
+  label = "Configuration sections",
 }: {
   tabs: { key: string; label: ReactNode; content: ReactNode }[];
   value: string;
   onChange: (v: string) => void;
+  label?: string;
 }) {
   return (
     <Tabs.Root
@@ -336,7 +338,7 @@ export function EditorTabs({
       value={value}
       onValueChange={onChange}
     >
-      <Tabs.List className={styles.tabList} aria-label="Configuration sections">
+      <Tabs.List className={styles.tabList} aria-label={label}>
         {tabs.map((t) => (
           <Tabs.Trigger className={styles.tab} key={t.key} value={t.key}>
             {t.label}
@@ -381,16 +383,21 @@ export function DataTable<T>({
   rows,
   columns,
   label,
+  serverPage = false,
 }: {
   rows: T[];
   columns: ColumnDef<T>[];
   label: string;
+  serverPage?: boolean;
 }) {
   const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 20 }),
     [sorting, setSorting] = useState<SortingState>([]);
   const table = useReactTable({
     data: rows,
     columns,
+    manualPagination: serverPage,
+    manualSorting: serverPage,
+    enableSorting: !serverPage,
     state: { pagination, sorting },
     onPaginationChange: setPagination,
     onSortingChange: setSorting,
@@ -447,7 +454,7 @@ export function DataTable<T>({
           </tbody>
         </table>
       </div>
-      <footer className={styles.tableFooter}>
+      {!serverPage && <footer className={styles.tableFooter}>
         <span>
           {rows.length
             ? `${pagination.pageIndex * pagination.pageSize + 1}–${Math.min((pagination.pageIndex + 1) * pagination.pageSize, rows.length)} of ${rows.length}`
@@ -477,7 +484,7 @@ export function DataTable<T>({
             Next
           </TaskButton>
         </div>
-      </footer>
+      </footer>}
     </div>
   );
 }

@@ -1,0 +1,24 @@
+%% Current source model, reviewed 2026-11-21; not a live runtime observation.
+%% Evidence: frontend/src/lib/server/{task-proxy,system-proxy}.ts,
+%% backend/api/main.py, backend/dream/task_manager.py,
+%% backend/dream/engine/engine.py, backend/dream/agent_runtime.py,
+%% backend/dream/storage/__init__.py, backend/dream/checkpoints.py.
+flowchart TB
+  ui[Dream web UI]
+  bridge[Next.js API bridge]
+  api[FastAPI API and services]
+  queue[Task manager and durable queue]
+  engine[Isolated task process and asyncio Engine]
+  agents[Goals / Planner / Worker / Reporter / Retester]
+  tools[Graph / web / file / shell / MCP tools]
+  pg[(PostgreSQL: graphs, jobs, history, checkpoints)]
+  ui -->|same-origin request| bridge
+  bridge -->|allowlisted request and internal token| api
+  api -->|admit and control task| queue
+  queue -->|spawn task process| engine
+  engine -->|coordinate invocations| agents
+  agents -->|invoke configured tools| tools
+  tools -->|read and write via Store| pg
+  api -->|read and persist management state| pg
+  queue -->|claim and persist lifecycle| pg
+  agents -->|persist worker checkpoint and history| pg

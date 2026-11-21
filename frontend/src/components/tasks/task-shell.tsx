@@ -12,22 +12,14 @@ export function TaskShell({
   detail?: boolean;
 }) {
   return (
-    <div className={styles.shell}>
+    <div className={styles.shell} data-detail={detail || undefined}>
       <a className={styles.skip} href="#tasks-content">
         Skip to tasks
       </a>
       <AppSidebar designPreview={false} collapseOnMobile />
       <div className={styles.main}>
-        <header className={styles.topbar}>
-          <Link href="/tasks">Tasks</Link>
-          {detail && (
-            <>
-              <span>/</span>
-              <span>Task details</span>
-            </>
-          )}
-        </header>
-        <main id="tasks-content" className={styles.content}>
+        {!detail && <header className={styles.topbar}><Link href="/tasks">Tasks</Link></header>}
+        <main id="tasks-content" className={detail ? undefined : styles.content}>
           {children}
         </main>
       </div>

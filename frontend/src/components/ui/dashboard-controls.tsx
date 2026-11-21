@@ -17,16 +17,19 @@ type Option = { value: string; label: string; count?: number };
 export function DashboardSelect({ label, value, onValueChange, options }: {
   label: string; value: string; onValueChange: (value: string) => void; options: Option[];
 }) {
-  return <SelectPrimitive.Root value={value} onValueChange={onValueChange}>
+  // Radix reserves the empty string for clearing selection. Keep the public
+  // empty-option contract while using a valid item value inside the primitive.
+  const emptyValue = "__dream_empty_option__";
+  return <SelectPrimitive.Root value={value || emptyValue} onValueChange={next => onValueChange(next === emptyValue ? "" : next)}>
     <SelectPrimitive.Trigger aria-label={label} className={styles.selectTrigger}>
-      <SelectPrimitive.Value />
+      <SelectPrimitive.Value>{options.find(option => option.value === value)?.label}</SelectPrimitive.Value>
       <SelectPrimitive.Icon asChild><CaretDownIcon size={14} weight="bold" aria-hidden="true" /></SelectPrimitive.Icon>
     </SelectPrimitive.Trigger>
     <SelectPrimitive.Portal>
       <SelectPrimitive.Content className={styles.selectContent} position="popper" sideOffset={6} collisionPadding={12}>
         <SelectPrimitive.ScrollUpButton className={styles.scrollButton}><CaretUpIcon size={14} aria-hidden="true" /></SelectPrimitive.ScrollUpButton>
         <SelectPrimitive.Viewport className={styles.selectViewport}>
-          {options.map(option => <SelectPrimitive.Item key={option.value} value={option.value} className={styles.selectItem}>
+          {options.map(option => <SelectPrimitive.Item key={option.value} value={option.value || emptyValue} className={styles.selectItem}>
             <SelectPrimitive.ItemText>{option.label}</SelectPrimitive.ItemText>
             <SelectPrimitive.ItemIndicator><CheckIcon size={15} weight="bold" aria-hidden="true" /></SelectPrimitive.ItemIndicator>
           </SelectPrimitive.Item>)}

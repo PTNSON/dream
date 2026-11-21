@@ -14,6 +14,7 @@ from pydantic import StrictInt
 
 from ..llm import get_model
 from ..storage import Store
+from .traffic import make_traffic_tools
 from .finding_evidence import TrafficRef, TraceRef, ref_dicts, make_finding_evidence_tools
 from .task_inputs import TodoInput
 
@@ -96,8 +97,16 @@ def make_planner_tools(
     async def list_findings(limit: int = 20) -> list:
         return await store.list_findings(limit)
 
-    async def list_assets(limit: int = 50) -> list:
-        return await store.list_assets(limit)
+    async def list_assets(limit: int = 50, page: int = 1,
+                          asset_type: Optional[str] = None) -> list:
+        return await store.list_assets(limit, page, asset_type)
+
+    async def list_untested_assets(page: int = 1, page_size: int = 50,
+                                   asset_type: Optional[str] = None) -> dict:
+        try:
+            return await store.list_untested_assets(page, page_size, asset_type)
+        except ValueError as exc:
+            return {"error": str(exc)}
 
     async def expand_digest(digest_id: int) -> list:
         """Restore the detail of cold nodes a digest folded (from graph_overview.digests)."""
@@ -133,7 +142,11 @@ def make_planner_tools(
         StructuredTool.from_function(coroutine=expand_digest, name="expand_digest",
             description="Expand a cold-node digest (from graph_overview.digests) to its members."),
         StructuredTool.from_function(coroutine=list_assets, name="list_assets",
-            description="List assets THIS task has discovered (scoped to this task)."),
+            description="Page through in-scope and task-anchored assets, including shared discoveries. "
+                        "Includes tested, in_scope, and inherited flags; limit up to 100, page from 1."),
+        StructuredTool.from_function(coroutine=list_untested_assets, name="list_untested_assets",
+            description="Page through in-scope or task-anchored assets with no fact anchor in this task. "
+                        "Use page (from 1), page_size (up to 100), and optional asset_type."),
         StructuredTool.from_function(coroutine=get_worker_output, name="get_worker_output",
             description="Read an intent's latest saved result, or text if no result, from THIS task. "
                         "Returns state and activity_id. This is recorded output, not a full transcript."),
@@ -211,24 +224,7 @@ def make_worker_graph_tools(store: Store, intent_id: int, worker: str,
         """Keyword-search OTHER workers' process steps (your own intent is excluded)."""
         return await store.search_worker_traces(query, exclude_intent=intent_id, limit=limit)
 
-    async def traffic_search(query: str, limit: int = 3) -> list:
-        """Search THIS task's already-captured traffic (url/response body). Returns lightweight
-        index rows (id/method/url/status/resp_len, NO body), 3 by default — cheap to call BEFORE
-        re-requesting a URL. Reuse an existing response via traffic_get instead of re-sending."""
-        return await store.search_evidence(query, limit=limit)
 
-    async def traffic_get(evidence_id: int) -> dict:
-        """Retrieve the full request+response of one captured flow (no re-sending)."""
-        row = await store.get_evidence(int(evidence_id))
-        if row is None:
-            return {"error": "not found in this task"}
-        if workdir:
-            from ._spill import spill
-            for side in ("request", "response"):
-                body = (row.get(side) or {}).get("body")
-                if isinstance(body, str):
-                    row[side]["body"] = spill(body, workdir, f"traffic-{evidence_id}-{side}")
-        return row
 
     async def ask_side_question(question: str) -> str:
         """Ask a focused sub-question in a SEPARATE context (does not pollute this run)."""
@@ -245,8 +241,9 @@ def make_worker_graph_tools(store: Store, intent_id: int, worker: str,
     async def list_findings(limit: int = 20) -> list:
         return await store.list_findings(max(1, min(limit, 100)))
 
-    async def list_assets(limit: int = 50) -> list:
-        return await store.list_assets(max(1, min(limit, 100)))
+    async def list_assets(limit: int = 50, page: int = 1,
+                          asset_type: Optional[str] = None) -> list:
+        return await store.list_assets(max(1, min(limit, 100)), page, asset_type)
 
     graph_tools = [
         StructuredTool.from_function(coroutine=insert_asset, name="insert_asset",
@@ -271,17 +268,13 @@ def make_worker_graph_tools(store: Store, intent_id: int, worker: str,
             description="Check this task's existing findings before reporting a duplicate. Inspect state "
                         "and node_detail; a similar title alone does not establish duplication."),
         StructuredTool.from_function(coroutine=list_assets, name="list_assets",
-            description="Look up this task's discovered asset IDs before recording results. "
+            description="Look up in-scope shared or task-anchored asset IDs, page by page. "
                         "Do not invent IDs or treat every listed asset as tested."),
         _trace_tool(store, workdir),
-        StructuredTool.from_function(coroutine=traffic_search, name="traffic_search",
-            description="Search traffic already captured in THIS task (url/body). Check before re-requesting a URL."),
-        StructuredTool.from_function(coroutine=traffic_get, name="traffic_get",
-            description="Get the full request+response of a captured flow by id (avoids re-sending)."),
         StructuredTool.from_function(coroutine=ask_side_question, name="ask_side_question",
             description="Ask a focused sub-question answered in a separate context budget."),
     ]
     if isinstance(store, Store):
         from .context import make_context_tools
         graph_tools += make_context_tools(store)
-    return graph_tools + make_finding_evidence_tools(store, writable=True)
+    return graph_tools + make_traffic_tools(store, workdir) + make_finding_evidence_tools(store, writable=True)

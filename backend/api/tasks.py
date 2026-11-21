@@ -15,9 +15,11 @@ class CreateTask(Input):
     description: str = Field(default='', max_length=100000)
     workers: StrictInt = Field(default=CONFIG.workers, ge=1, le=32)
     start: StrictBool = False
+    seed_first_intent: StrictBool = False
     source_task_ids: list[StrictInt] = Field(default_factory=list, max_length=8)
+    company_ids: list[StrictInt] = Field(default_factory=list, max_length=32)
 
-    @field_validator('source_task_ids', mode='before')
+    @field_validator('source_task_ids', 'company_ids', mode='before')
     @classmethod
     def source_ids(cls, values):
         if isinstance(values,list):

@@ -72,6 +72,11 @@
 .binding p { color: #666; margin-top: 2px; }
 .lineage { display: grid; gap: 9px; }
 .lineage a { width: fit-content; }
+.pickerBody { display: flex; flex-direction: column; gap: 14px; padding: 18px 20px; }
+.pickerList { display: grid; gap: 2px; max-height: 340px; overflow-y: auto; }
+.pickerRow { padding: 4px 0; }
+.pickerLabel { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.pickerUrl { color: #334049; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 1120px) { .stats { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @media (max-width: 800px) {
   .assetLayout, .detailLayout { grid-template-columns: minmax(0, 1fr); }

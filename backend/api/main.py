@@ -79,11 +79,15 @@ app.include_router(task_router)
 from .graphs import router as graph_router, not_found_handler
 from dream.graph_reader import GraphNotFound
 app.include_router(graph_router)
+from .asset_management import router as asset_management_router
+app.include_router(asset_management_router)
 app.add_exception_handler(GraphNotFound, not_found_handler)
 from .data import router as data_router
 from .events import router as event_router
 from .operations import router as operation_router
 app.include_router(data_router)
+from .traffic import router as traffic_router
+app.include_router(traffic_router)
 app.include_router(event_router)
 app.include_router(operation_router)
 from .task_chat import router as task_chat_router

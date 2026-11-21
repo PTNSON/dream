@@ -388,6 +388,15 @@ class ExplorationMixin:
                 self.exp_id, node_id, worker, kind, scrub(summary[:500]), scrub(detail),
             )
 
+    async def recent_target_refusals(self) -> tuple[str, int] | None:
+        async with self.pool.acquire() as con:
+            row = await con.fetchrow(
+                "SELECT summary,count(*) AS failures FROM activity WHERE exploration_id=$1 "
+                "AND kind='target_unreachable' AND created_at>now()-interval '2 minutes' "
+                "GROUP BY summary HAVING count(*)>=3 ORDER BY failures DESC LIMIT 1",
+                self.exp_id)
+        return (row["summary"], row["failures"]) if row else None
+
     async def search_worker_traces(self, query: str, exclude_intent: Optional[int] = None,
                                     limit: int = 10, include_detail: bool = False) -> list[dict]:
         like = literal_contains(query)
@@ -495,7 +504,19 @@ class ExplorationMixin:
                 "SELECT count(DISTINCT ea.asset_id) FROM exploration_anchors ea "
                 "JOIN exploration_nodes n ON n.id=ea.node_id AND n.exploration_id=$1",
                 self.exp_id)
-            cov = await self._coverage(con)
+            target_assets = await self._target_assets(con)
+            cov = self._coverage_from_assets(target_assets)
+            untested_total = sum(not asset["tested"] for asset in target_assets)
+            service_ids = [a["id"] for a in target_assets if a["type"] == "service" and a["in_scope"]]
+            endpoint_parents = set()
+            if service_ids:
+                endpoint_parents = {r["parent_id"] for r in await con.fetch(
+                    "SELECT DISTINCT e.parent_id FROM asset_edges e "
+                    "JOIN assets child ON child.id=e.child_id AND child.type='endpoint' "
+                    "WHERE e.parent_id=ANY($1::bigint[])", service_ids)}
+            services_without_endpoints = [
+                {"id": a["id"], "key": a["key"], "url": (a["payload"] or {}).get("url")}
+                for a in target_assets if a["id"] in service_ids and a["id"] not in endpoint_parents]
         return {
             "goal": goal, "description": description,
             "scope": [{'kind': rule.kind, 'value': rule.value} for rule in scope_policy.rules],
@@ -504,34 +525,19 @@ class ExplorationMixin:
             "recent_done": recent_done, "recent_facts": recent_facts,
             "digests": digests,  # compressed cold-node summaries; expand_digest for detail
             "findings_total": findings_total, "assets_total": assets_total,
+            "untested_total": untested_total,
+            "services_without_endpoints": services_without_endpoints[:50],
             "coverage": cov,
             "frontier_open": counts.get("intent", {}).get("open", 0),
             "overview_truncated": budget.truncated,
         }
 
     async def _coverage(self, con) -> dict:
-        """Per-task coverage. Denominator = in-scope assets THIS task actually targeted
-        (anchored by its intent/fact/finding nodes); 'tested' = those it concluded on
-        (anchored by a fact/finding). Scoped via exploration_anchors to THIS exploration,
-        so the globally-shared asset table does NOT pollute the denominator with assets
-        other tasks discovered against the same host. The shared typed scope policy also
-        respects URL origins, ports, exact hosts and literal-IP CIDRs. This measures assets with at least one related
-        Fact/Finding, NOT completeness of testing. The API key 'tested' is historical."""
-        policy = await self._scope_policy(con)
-        if not policy.rules:
-            return {"in_scope": 0, "tested": 0, "pct": 0.0}
+        return self._coverage_from_assets(await self._target_assets(con))
 
-        # Only assets anchored by THIS task's nodes — not the whole shared asset table.
-        rows = await con.fetch(
-            "SELECT a.id, a.type, a.key, a.payload, "
-            "       bool_or(n.kind IN ('fact','finding')) AS concluded "
-            "FROM exploration_anchors ea "
-            "JOIN exploration_nodes n ON n.id=ea.node_id AND n.exploration_id=$1 "
-            "     AND n.kind IN ('intent','fact','finding') "
-            "JOIN assets a ON a.id=ea.asset_id "
-            "GROUP BY a.id, a.type, a.key, a.payload", self.exp_id)
-        denom = [r for r in rows if policy.allows_asset(dict(r))]
-        in_scope_n = len(denom)
-        tested_n = sum(1 for r in denom if r["concluded"])
+    @staticmethod
+    def _coverage_from_assets(assets: list[dict]) -> dict:
+        in_scope_n = len(assets)
+        tested_n = sum(bool(a["tested"]) for a in assets)
         pct = round(tested_n / in_scope_n * 100, 1) if in_scope_n else 0.0
         return {"in_scope": in_scope_n, "tested": tested_n, "pct": pct}

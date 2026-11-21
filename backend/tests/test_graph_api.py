@@ -87,15 +87,53 @@ class GraphApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all('tested' not in n and 'coverage_eligible' not in n for n in nodes.values()))
         self.assertEqual(nodes[str(self.asset)]['canonical_key'],'https://api.example.test/login|post')
 
-    async def test_task_asset_graph_excludes_foreign_branch_and_preserves_exact_coverage(self):
+    async def test_asset_inventory_pages_only_matching_rows_and_counts_all_categories(self):
+        outside = await self.other.insert_asset('endpoint', {'url':'https://outside.test/private','method':'GET'}, self.oiid)
+        await self.store.attach_asset(self.asset)
+        page = await self.reader.asset_list(self.a, type='endpoint', q='/login', limit=1)
+        self.assertEqual(page['total'], 1)
+        self.assertEqual(page['counts']['endpoint'], 3)
+        self.assertIsNone(page['next_after_id'])
+        self.assertEqual(page['assets'][0]['id'], str(self.asset))
+        self.assertEqual(page['assets'][0]['fields']['method'], 'POST')
+        self.assertTrue(page['assets'][0]['manually_linked'])
+        self.assertTrue(page['assets'][0]['tested'])
+        self.assertEqual((await self.reader.asset_list(self.a, q='outside.test'))['total'], 0)
+
+        first = await self.reader.asset_list(type='endpoint', limit=1)
+        second = await self.reader.asset_list(type='endpoint', after_id=int(first['next_after_id']), limit=500)
+        self.assertEqual(first['total'], 4)
+        self.assertIn(str(outside), {row['id'] for row in second['assets']})
+        self.assertIsNone(second['next_after_id'])
+
+    async def test_report_summary_is_bounded_and_only_lists_confirmed_findings_by_severity(self):
+        from dream.application_reads import ApplicationReads
+
+        await self.store.report_finding(self.iid, 'Low priority item', 'Short overview', 'low', poc='fixture payload')
+        await self.store.report_finding(self.iid, 'High priority item', 'Important observation. ' * 100, 'high')
+        dismissed = await self.store.report_finding(self.iid, 'Dismissed item', 'Old observation', 'critical')
+        await self.exec("UPDATE exploration_nodes SET state='dismissed' WHERE id=$1", dismissed)
+        reads = ApplicationReads(self.pool)
+
+        summary = await reads.report(self.a, 'summary')
+        self.assertIn('**Confirmed findings:** 2', summary)
+        self.assertLess(summary.index('High priority item'), summary.index('Low priority item'))
+        self.assertNotIn('Dismissed item', summary)
+        self.assertNotIn('fixture payload', summary)
+        self.assertNotIn('## Facts', summary)
+        self.assertLess(len(summary), 1000)
+        self.assertIn('fixture payload', await reads.report(self.a, 'md'))
+
+    async def test_task_asset_graph_includes_scope_matching_shared_branch(self):
         nodes,_,page=await self.all_graph('assets',task=self.a)
         self.assertIn(str(self.asset),nodes);self.assertIn(str(self.scope_only),nodes)
-        self.assertNotIn(str(self.foreign),nodes)
+        self.assertIn(str(self.foreign),nodes)
         self.assertTrue(nodes[str(self.asset)]['tested'])
-        self.assertFalse(nodes[str(self.scope_only)]['coverage_eligible'])
+        self.assertTrue(nodes[str(self.scope_only)]['coverage_eligible'])
         self.assertFalse(nodes[str(self.scope_only)]['tested'])
-        self.assertTrue(nodes[str(self.service)]['direct']) # Explicit scope service, not a coverage target.
-        self.assertFalse(nodes[str(self.service)]['coverage_eligible'])
+        self.assertFalse(nodes[str(self.foreign)]['tested'])
+        self.assertTrue(nodes[str(self.service)]['direct'])
+        self.assertTrue(nodes[str(self.service)]['coverage_eligible'])
         self.assertTrue(any(n['context_only'] for n in nodes.values()))
         self.assertEqual(page['coverage'],(await self.store.graph_overview())['coverage'])
         self.assertGreater(page['total_nodes'],page['coverage']['in_scope'])
@@ -148,16 +186,16 @@ class GraphApiTests(unittest.IsolatedAsyncioTestCase):
         ids={n['id'] for n in children['nodes']}
         rest=await self.reader.asset_neighbors(self.service,self.a,after_id=int(children['next_after_id']))
         ids.update(n['id'] for n in rest['nodes'])
-        self.assertEqual(ids,{str(self.asset),str(self.scope_only)})
+        self.assertEqual(ids,{str(self.asset),str(self.scope_only),str(self.foreign)})
         global_children=await self.reader.asset_neighbors(self.service)
         self.assertIn(str(self.foreign),{n['id'] for n in global_children['nodes']})
-        with self.assertRaises(GraphNotFound):await self.reader.asset_detail(self.foreign,self.a)
+        self.assertFalse((await self.reader.asset_detail(self.foreign,self.a))['tested'])
         refs=await self.reader.asset_references(self.a,self.asset,limit=1)
         self.assertTrue(refs['has_more'])
         rest=await self.reader.asset_references(self.a,self.asset,after_id=int(refs['next_after_id']))
         self.assertEqual({n['id'] for n in refs['nodes']+rest['nodes']},{str(self.iid),str(self.fact)})
         self.assertEqual((await self.reader.asset_references(self.a,self.scope_only))['nodes'],[])
-        with self.assertRaises(GraphNotFound):await self.reader.asset_references(self.a,self.foreign)
+        self.assertEqual((await self.reader.asset_references(self.a,self.foreign))['nodes'],[])
 
     async def test_global_asset_task_links_are_paged_direct_memberships(self):
         first=await self.reader.asset_tasks(self.service,limit=1)
@@ -219,11 +257,11 @@ class GraphApiTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(GraphNotFound):await self.reader.assets(self.b)
         with self.assertRaises(GraphNotFound):await self.reader.history(self.b)
 
-    async def test_ancestor_cycles_terminate_and_do_not_import_foreign_siblings(self):
+    async def test_ancestor_cycles_terminate_with_shared_scope_branches(self):
         root=await self.sql('SELECT parent_id FROM asset_edges WHERE child_id=$1',self.service)
         await self.exec('INSERT INTO asset_edges(parent_id,child_id) VALUES($1,$2)',self.asset,root)
         page=await asyncio.wait_for(self.reader.assets(self.a),3)
-        self.assertNotIn(str(self.foreign),{n['id'] for n in page['nodes']})
+        self.assertIn(str(self.foreign),{n['id'] for n in page['nodes']})
         self.assertLess(page['total_nodes'],20)
 
     async def test_more_than_100_nodes_edges_and_bigint_ids_roundtrip_without_loss(self):

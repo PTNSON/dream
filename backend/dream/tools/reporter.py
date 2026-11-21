@@ -5,6 +5,7 @@ from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from ..storage import Store
+from .traffic import make_traffic_tools
 from .finding_evidence import make_finding_evidence_tools
 
 
@@ -42,11 +43,7 @@ def make_reporter_tools(store: Store, finding_id: int | None = None) -> list:
         return await store.search_worker_traces(
             query, exclude_intent=None, limit=max(1, min(limit, 50)), include_detail=True)
 
-    async def traffic_search(query: str, limit: int = 5) -> list:
-        return await store.search_evidence(query, limit=max(1, min(limit, 50)))
 
-    async def traffic_get(evidence_id: int) -> dict:
-        return await store.get_evidence(evidence_id) or {"error": "evidence not found in this task"}
 
     return [
         StructuredTool.from_function(coroutine=get_finding_detail, name="get_finding_detail",
@@ -61,9 +58,4 @@ def make_reporter_tools(store: Store, finding_id: int | None = None) -> list:
         StructuredTool.from_function(coroutine=search_worker_traces, name="search_worker_traces",
             description="Search this task's recorded worker steps, including command output/detail. "
                         "An empty query lists recent steps; match node_id to the source intent."),
-        StructuredTool.from_function(coroutine=traffic_search, name="traffic_search",
-            description="Search this task's captured traffic by URL/response body. Returns evidence IDs; "
-                        "use traffic_get for raw content. Task-wide traffic is not automatically finding evidence."),
-        StructuredTool.from_function(coroutine=traffic_get, name="traffic_get",
-            description="Read one stored HTTP request/response by evidence ID, without sending requests."),
-    ] + make_finding_evidence_tools(store, assigned_id)
+    ] + make_traffic_tools(store) + make_finding_evidence_tools(store, assigned_id)

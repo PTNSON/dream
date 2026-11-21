@@ -6,11 +6,12 @@ import { NextRequest, NextResponse } from "next/server";
 const headers = { "Cache-Control": "no-store" };
 const id = "[1-9][0-9]{0,18}";
 const getPaths = new RegExp(
-  `^${id}/(?:execution|summary|graph|nodes|history|agent-history|sessions|report|jobs|jobs/${id}|asset-graph|assets/${id}(?:/neighbors|/references)?|chat/conversations|chat/status|nodes/${id}|sessions/${id}/events|traffic(?:/${id})?|artifacts(?:/.+)?|findings/${id}/(?:evidence(?:/${id})?|retests)|chat/conversations/${id}/messages)$`,
+  `^${id}/(?:execution|summary|graph|nodes|history|agent-history|sessions|report|jobs|jobs/${id}|asset-graph|scope|assets|assets/${id}(?:/neighbors|/references)?|chat/conversations|chat/status|nodes/${id}|sessions/${id}/events|traffic(?:/${id}(?:/body)?)?|artifacts(?:/.+)?|findings/${id}/(?:evidence(?:/${id}(?:/body)?)?|retests)|chat/conversations/${id}/messages)$`,
 );
 const postPaths = new RegExp(
-  `^${id}/(?:start|pause|resume|stop|report-jobs|chat/conversations|chat/messages|chat/stop|findings/${id}/(?:report|retests))$`,
+  `^${id}/(?:start|pause|resume|stop|report-jobs|scope|assets|companies|chat/conversations|chat/messages|chat/stop|findings/${id}/(?:report|retests|evidence)|traffic/resend)$`,
 );
+const deletePaths = new RegExp(`^${id}/(?:queue|assets/${id}|companies/${id}|scope/${id}|findings/${id}/evidence/${id})$`);
 
 export function taskBackendPath(parts: string[], method: string) {
   const route = parts.join("/");
@@ -25,7 +26,7 @@ export function taskBackendPath(parts: string[], method: string) {
   if (
     (method === "GET" && getPaths.test(route)) ||
     (method === "POST" && postPaths.test(route)) ||
-    (method === "DELETE" && new RegExp(`^${id}/queue$`).test(route))
+    (method === "DELETE" && deletePaths.test(route))
   )
     return `/api/tasks/${route}`;
   return null;
@@ -108,6 +109,8 @@ export async function proxyTask(request: NextRequest, parts: string[]) {
           "before_id",
           "latest",
           "method",
+          "host", "contains", "body_contains", "resp_min", "resp_max", "page", "sort", "order",
+          "side", "offset", "length", "raw",
         ].includes(key)
       )
         url.searchParams.set(key, value);
@@ -140,6 +143,13 @@ export async function proxyTask(request: NextRequest, parts: string[]) {
         ...(body ? { "Content-Type": "application/json" } : {}),
       },
     });
+    if (result.ok && target.endsWith("/body") && ["true", "1"].includes(url.searchParams.get("download") ?? "")) {
+      return new NextResponse(result.body, {
+        status: result.status,
+        headers: { ...headers, "Content-Type": "application/octet-stream", "X-Content-Type-Options": "nosniff",
+          "Content-Disposition": result.headers.get("content-disposition") ?? "attachment" },
+      });
+    }
     const text = await result.text();
     if (!result.ok) {
       let detail = "The task operation could not be completed.";

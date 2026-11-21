@@ -42,7 +42,8 @@ class StoreBase:
     # ---- task / exploration lifecycle -------------------------------------
 
     @classmethod
-    async def create_task(cls, pool: asyncpg.Pool, goal: str, description: str = "", *, source_task_ids=None):
+    async def create_task(cls, pool: asyncpg.Pool, goal: str, description: str = "", *,
+                          source_task_ids=None, company_ids=None):
         async with pool.acquire() as con, con.transaction():
             row = await con.fetchrow(
                 "INSERT INTO explorations(goal, description) VALUES($1,$2) RETURNING id",
@@ -56,6 +57,8 @@ class StoreBase:
             )
             from .sources import insert_sources
             await insert_sources(con, row['id'], source_task_ids)
+            from .companies import insert_task_companies
+            await insert_task_companies(con, row['id'], company_ids)
         return cls(pool, row["id"])
 
     async def set_status(self, status: str) -> None:

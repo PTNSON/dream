@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 
 
 def render_json(data: dict) -> str:
@@ -14,6 +15,50 @@ def render_json(data: dict) -> str:
 
 def _sev(f: dict) -> str:
     return (f.get("severity") or "unspecified").lower()
+
+
+_SEVERITY_ORDER = ('critical', 'high', 'medium', 'low', 'info', 'unspecified')
+
+
+def _excerpt(value: str | None, limit: int) -> str:
+    text = (value or '').strip()
+    # Prefer the opening paragraph and stop before any fenced evidence.
+    text = re.split(r'\n[ \t]*\n|^\s*(?:```|~~~)', text, maxsplit=1, flags=re.M)[0]
+    text = re.sub(r'\s+', ' ', text).strip()
+    if len(text) > limit:
+        text = text[:limit].rsplit(' ', 1)[0] or text[:limit]
+        text = text.rstrip('.,;:') + '…'
+    return re.sub(r'([\\`*_{}\[\]<>|])', r'\\\1', text)
+
+
+def render_summary(task: dict, coverage: dict, findings: list[dict]) -> str:
+    """Compact report for reading and sharing. Detailed exports use render_markdown."""
+    confirmed = [finding for finding in findings if finding['state'] == 'confirmed']
+
+    def severity(finding):
+        level = _sev(finding)
+        return level if level in _SEVERITY_ORDER else 'unspecified'
+
+    counts = Counter(map(severity, confirmed))
+    confirmed.sort(key=lambda finding: _SEVERITY_ORDER.index(severity(finding)))
+    out = [f"# Penetration test report · Task #{task['id']}", '']
+    if objective := _excerpt(task.get('goal'), 360):
+        out += [f'**Objective:** {objective}', '']
+    total = coverage['in_scope']
+    out += ['## Summary', '', f'- **Confirmed findings:** {len(confirmed)}',
+            f"- **Asset coverage:** {coverage['tested']} of {total} tested ({coverage['pct']}%)", '']
+    if counts:
+        out += [' · '.join(f'{level.title()} {counts[level]}' for level in _SEVERITY_ORDER if level in counts), '']
+    out += ['## Findings', '']
+    if not confirmed:
+        out.append('_No confirmed findings._')
+    for index, finding in enumerate(confirmed, start=1):
+        title = _excerpt(finding.get('title'), 200) or f"Finding #{finding['id']}"
+        out += [f"### {index}. [{severity(finding).upper()}] {title} (#{finding['id']})", '']
+        detail = _excerpt(finding.get('summary') or finding.get('detail'), 320)
+        if detail and detail != title:
+            out += [detail, '']
+    return '\n'.join(out).rstrip() + '\n'
 
 
 def render_markdown(data: dict) -> str:

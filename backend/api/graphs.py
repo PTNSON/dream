@@ -33,6 +33,12 @@ async def global_assets(request: Request, page: Annotated[dict, Depends(graph_pa
     return await reader(request).assets(type=type, q=q, **page)
 
 
+@router.get('/assets/list')
+async def global_asset_list(request: Request, type: str | None = None, q: Annotated[str, Query(max_length=200)] = '',
+                            after_id: AfterID = 0, limit: PageSize = 50):
+    return await reader(request).asset_list(type=type, q=q, after_id=after_id, limit=limit)
+
+
 @router.get('/assets/{asset_id}')
 async def global_asset(asset_id: int, request: Request):
     return await reader(request).asset_detail(asset_id)
@@ -51,6 +57,12 @@ async def global_asset_tasks(asset_id: int, request: Request, after_id: AfterID 
 @router.get('/tasks/{task_id}/asset-graph')
 async def task_assets(task_id: int, request: Request, page: Annotated[dict, Depends(graph_page)], type: str | None = None, q: Annotated[str, Query(max_length=200)] = ''):
     return await reader(request).assets(task_id, type=type, q=q, **page)
+
+
+@router.get('/tasks/{task_id}/assets')
+async def task_asset_list(task_id: int, request: Request, type: str | None = None,
+                          q: Annotated[str, Query(max_length=200)] = '', after_id: AfterID = 0, limit: PageSize = 50):
+    return await reader(request).asset_list(task_id, type=type, q=q, after_id=after_id, limit=limit)
 
 
 @router.get('/tasks/{task_id}/assets/{asset_id}')

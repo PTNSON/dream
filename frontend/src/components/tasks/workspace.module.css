@@ -28,87 +28,6 @@
   font-size: 12px;
   font-weight: 600;
 }
-.detailHeading {
-  align-items: center;
-  margin-bottom: 16px;
-}
-.detailHeading > div:first-child {
-  flex: 1;
-  min-width: 0;
-}
-.detailHeading h1 {
-  font-size: 18px;
-  line-height: 25px;
-  letter-spacing: -0.25px;
-}
-.detailHeading p {
-  max-width: 100ch;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.detailHeading a {
-  margin-bottom: 7px;
-}
-.runStrip {
-  display: flex;
-  align-items: center;
-  gap: 0;
-  flex-wrap: wrap;
-  border: 1px solid #dfe3e7;
-  border-radius: 8px;
-  margin: 0 0 18px;
-  padding: 12px 4px;
-  border-left: 3px solid #78818a;
-}
-.runStrip > div {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  padding: 0 18px;
-  border-right: 1px solid #e5e8eb;
-}
-.runStrip > div:last-child {
-  border-right: 0;
-}
-.runStrip > div > span {
-  font-size: 11px;
-  color: #65707a;
-}
-.runStrip strong {
-  font-size: 12px;
-  font-weight: 600;
-  color: #202a32;
-}
-.runStrip .runState {
-  display: grid;
-  grid-template-columns: 8px auto;
-  gap: 3px 9px;
-  min-width: 210px;
-  flex: 1;
-}
-.runState > span:last-child {
-  grid-column: 2;
-}
-.liveDot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: #78818a;
-  margin-top: 5px;
-}
-.runStrip[data-state="running"] {
-  border-left-color: #13724e;
-}
-.runStrip[data-state="running"] .liveDot {
-  background: #13724e;
-}
-.runStrip[data-state="running"] .runState strong {
-  color: #13724e;
-}
-.runStrip[data-state="paused"] {
-  border-left-color: #b5801e;
-}
 .taskList th:first-child {
   min-width: 48px;
   width: 48px;
@@ -261,9 +180,11 @@
 .sessionWorkspace {
   display: grid;
   grid-template-columns: 230px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  flex: 1;
   gap: 14px;
   align-items: stretch;
-  min-height: 540px;
+  min-height: 0;
 }
 .sessionNav {
   display: flex;
@@ -271,9 +192,7 @@
   border: 1px solid #dfe3e7;
   border-radius: 8px;
   overflow: hidden;
-  height: calc(100dvh - 350px);
-  max-height: calc(100dvh - 350px);
-  min-height: 540px;
+  min-height: 0;
   background: #fff;
   scrollbar-width: thin;
 }
@@ -590,10 +509,13 @@
 }
 .sessionPanel {
   min-width: 0;
+  height: 100%;
+  overflow: auto;
   outline: none;
 }
 .sessionMain {
   min-width: 0;
+  min-height: 0;
 }
 .sessionMain > div {
   min-width: 0;
@@ -605,8 +527,8 @@
   border-radius: 8px;
   background: #fff;
   overflow: hidden;
-  height: calc(100dvh - 350px);
-  min-height: 540px;
+  height: 100%;
+  min-height: 0;
 }
 .transcriptToolbar {
   display: flex;
@@ -623,6 +545,7 @@
   overflow: auto;
   scrollbar-width: thin;
   flex: 1;
+  min-height: 0;
   overscroll-behavior: contain;
 }
 .transcriptRecords {
@@ -711,6 +634,10 @@
   outline-offset: 2px;
 }
 .graphCard {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
   border: 1px solid #dfe3e7;
   border-radius: 8px;
   background: #fff;
@@ -733,8 +660,6 @@
   display: inline;
 }
 .weaverGraphFrame .graphCanvas {
-  height: calc(100dvh - 300px);
-  min-height: 460px;
   border-radius: 10px;
   overflow: hidden;
   background: #f0f2f7;
@@ -918,8 +843,7 @@
     padding: 8px;
   }
   .weaverGraphFrame .graphCanvas {
-    height: 65dvh;
-    min-height: 460px;
+    min-height: max(400px, 65dvh);
   }
   .forceCanvas :global(.g6-minimap) {
     transform: scale(0.7);
@@ -931,8 +855,8 @@
   }
 }
 .graphCanvas {
-  height: calc(100dvh - 435px);
-  min-height: 460px;
+  flex: 1 1 0;
+  min-height: 0;
   background: #f7f9fb;
 }
 .graphCanvas :global(.react-flow) {
@@ -1277,12 +1201,6 @@
   }
 }
 @media (max-width: 1100px) {
-  .runStrip > div {
-    padding: 6px 12px;
-  }
-  .runStrip .runState {
-    min-width: 180px;
-  }
   .sessionWorkspace {
     grid-template-columns: 220px minmax(0, 1fr);
   }
@@ -1291,28 +1209,9 @@
   }
 }
 @media (max-width: 700px) {
-  .detailHeading > div:first-child {
-    width: 100%;
-    max-width: 100%;
-  }
-  .detailHeading h1,
-  .detailHeading p {
-    max-width: 100%;
-  }
-  .runStrip {
-    gap: 8px;
-  }
-  .runStrip .runState {
-    width: 100%;
-    flex-basis: 100%;
-    border-right: 0;
-  }
-  .runStrip > div {
-    border-right: 0;
-    min-width: 26%;
-  }
   .sessionWorkspace {
     grid-template-columns: 1fr;
+    grid-template-rows: minmax(0, 240px) auto;
     gap: 12px;
   }
   .sessionNav {
@@ -1320,11 +1219,10 @@
     max-height: 290px;
   }
   .transcript {
-    min-height: 500px;
-    height: 70dvh;
+    height: max(360px, 62dvh);
   }
   .graphCanvas {
-    min-height: 480px;
+    min-height: max(360px, 62dvh);
   }
   .broadcast {
     padding: 10px;
@@ -1360,9 +1258,6 @@
     width: 100px;
     height: 70px;
   }
-  .detailHeading {
-    align-items: flex-start;
-  }
 }
 
 /* Exploration workspace: controls stay outside the graph's drawing surface. */
@@ -1383,7 +1278,7 @@
 .explorationOptions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; margin-top: 12px; }
 .explorationOptions label { font-size: 11px; }
 .explorationOptions > span { margin-left: auto; font-size: 10px; color: #737d88; }
-.explorationFrame .graphCanvas { height: calc(100dvh - 413px); min-height: 420px; background: #f3f5f8; }
+.explorationFrame .graphCanvas { background: #f3f5f8; }
 .explorationFrame .graphCanvas :global(.react-flow) { background: #f3f5f8; }
 .explorationFrame.expandedGraph { inset: 12px; }
 .explorationFrame.expandedGraph .graphCanvas { height: auto; }
@@ -1403,7 +1298,6 @@
 @media (max-width: 900px) {
  .explorationHeading { align-items: flex-start; flex-wrap: wrap; }
  .explorationOptions > span { margin-left: 0; }
- .explorationFrame .graphCanvas { min-height: 460px; }
 }
 @media (max-width: 520px) {
  .explorationToolbar { padding: 12px; }

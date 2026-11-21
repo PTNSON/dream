@@ -253,6 +253,19 @@ CREATE INDEX IF NOT EXISTS idx_agent_events_session ON agent_events(session_id,i
 -- ASSET GRAPH (global, shared) — "what the target is"
 -- Dedup keys are computed by code (unique indexes), not by the LLM.
 -- =====================================================================
+CREATE TABLE IF NOT EXISTS companies (
+    id BIGSERIAL PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS company_scope (
+    id BIGSERIAL PRIMARY KEY,
+    company_id BIGINT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('root_domain','subdomain','ip','cidr')),
+    value TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(company_id,kind,value)
+);
 CREATE TABLE IF NOT EXISTS assets (
     id          BIGSERIAL PRIMARY KEY,
     type        TEXT NOT NULL CHECK (type IN ('root_domain','subdomain','ip','service','endpoint')),
@@ -262,6 +275,17 @@ CREATE TABLE IF NOT EXISTS assets (
     last_seen   TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_assets_type_key ON assets(type, key);
+ALTER TABLE assets ADD COLUMN IF NOT EXISTS company_id BIGINT REFERENCES companies(id) ON DELETE SET NULL;
+ALTER TABLE assets ADD COLUMN IF NOT EXISTS company_source TEXT;
+ALTER TABLE assets ADD COLUMN IF NOT EXISTS domain TEXT GENERATED ALWAYS AS (payload->>'domain') STORED;
+ALTER TABLE assets ADD COLUMN IF NOT EXISTS root_domain TEXT GENERATED ALWAYS AS (CASE WHEN type='root_domain' THEN payload->>'domain' ELSE payload->>'root_domain' END) STORED;
+ALTER TABLE assets ADD COLUMN IF NOT EXISTS ip TEXT GENERATED ALWAYS AS (payload->>'ip') STORED;
+ALTER TABLE assets ADD COLUMN IF NOT EXISTS url TEXT GENERATED ALWAYS AS (payload->>'url') STORED;
+ALTER TABLE assets ADD COLUMN IF NOT EXISTS method TEXT GENERATED ALWAYS AS (payload->>'method') STORED;
+CREATE INDEX IF NOT EXISTS idx_assets_domain ON assets(domain) WHERE domain IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_assets_ip ON assets(ip) WHERE ip IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_assets_url ON assets(url) WHERE url IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_assets_company ON assets(company_id,id) WHERE company_id IS NOT NULL;
 
 -- Parent-child hierarchy in the asset graph, computed by code:
 -- root_domain -> subdomain -> service -> endpoint, and ip -> service.
@@ -292,6 +316,40 @@ CREATE TABLE IF NOT EXISTS task_scope (
 -- Keep this outside the global mutable asset payload so tasks cannot change each other's rules.
 ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS scope_rules JSONB;
 CREATE INDEX IF NOT EXISTS idx_task_scope_asset ON task_scope(asset_id,exploration_id);
+-- Keep legacy asset memberships while allowing typed scope and company rows.
+ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS id BIGSERIAL;
+DO $$ BEGIN
+    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='task_scope'::regclass AND conname='task_scope_pkey') THEN
+        ALTER TABLE task_scope DROP CONSTRAINT task_scope_pkey;
+    END IF;
+END $$;
+ALTER TABLE task_scope ALTER COLUMN asset_id DROP NOT NULL;
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='task_scope'::regclass AND conname='task_scope_id_pkey') THEN
+        ALTER TABLE task_scope ADD CONSTRAINT task_scope_id_pkey PRIMARY KEY(id);
+    END IF;
+END $$;
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='task_scope'::regclass AND conname='task_scope_exploration_asset_key') THEN
+        ALTER TABLE task_scope ADD CONSTRAINT task_scope_exploration_asset_key UNIQUE(exploration_id,asset_id);
+    END IF;
+END $$;
+ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS kind TEXT;
+ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS company_id BIGINT REFERENCES companies(id) ON DELETE CASCADE;
+ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS domain TEXT;
+ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS net CIDR;
+ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS value TEXT;
+ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS source TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_task_scope_typed ON task_scope(exploration_id,kind,value,source) WHERE kind IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_task_scope_company ON task_scope(exploration_id,company_id) WHERE kind='company';
+INSERT INTO task_scope(exploration_id,kind,domain,net,value,source)
+SELECT DISTINCT ts.exploration_id, r->>'kind',
+    CASE WHEN r->>'kind' IN ('root_domain','subdomain') THEN r->>'value' END,
+    CASE WHEN r->>'kind' IN ('ip','cidr') THEN (r->>'value')::cidr END,
+    r->>'value', 'manual'
+FROM task_scope ts CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(ts.scope_rules)='array' THEN ts.scope_rules ELSE '[]'::jsonb END) r
+WHERE ts.asset_id IS NOT NULL AND r ? 'kind' AND r ? 'value'
+ON CONFLICT DO NOTHING;
 
 -- Manual Reporter/Retester jobs. A running job is never automatically replayed.
 CREATE TABLE IF NOT EXISTS operation_jobs (
@@ -340,6 +398,31 @@ CREATE TABLE IF NOT EXISTS evidence (
 );
 CREATE INDEX IF NOT EXISTS idx_evidence_node ON evidence(exploration_id, node_id);
 
+-- Immutable full body bytes, deduplicated across captures. JSON retains a readable
+-- preview; existing evidence IDs and all legacy request/response JSON stay valid.
+CREATE TABLE IF NOT EXISTS traffic_bodies (
+    sha256 TEXT PRIMARY KEY CHECK (sha256 ~ '^[0-9a-f]{64}$'),
+    content BYTEA NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+ALTER TABLE evidence ADD COLUMN IF NOT EXISTS request_body_sha TEXT REFERENCES traffic_bodies(sha256);
+ALTER TABLE evidence ADD COLUMN IF NOT EXISTS response_body_sha TEXT REFERENCES traffic_bodies(sha256);
+ALTER TABLE evidence ADD COLUMN IF NOT EXISTS request_bytes BIGINT;
+ALTER TABLE evidence ADD COLUMN IF NOT EXISTS response_bytes BIGINT;
+ALTER TABLE evidence ADD COLUMN IF NOT EXISTS host TEXT;
+ALTER TABLE evidence ADD COLUMN IF NOT EXISTS port INT;
+ALTER TABLE evidence ADD COLUMN IF NOT EXISTS search_text TEXT;
+CREATE INDEX IF NOT EXISTS idx_evidence_host_page ON evidence(host,port,id);
+CREATE INDEX IF NOT EXISTS idx_evidence_task_page ON evidence(exploration_id,id);
+CREATE INDEX IF NOT EXISTS idx_evidence_request_body ON evidence(request_body_sha) WHERE request_body_sha IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_evidence_response_body ON evidence(response_body_sha) WHERE response_body_sha IS NOT NULL;
+-- Legacy host metadata is derived once. No extension/superuser dependency.
+UPDATE evidence SET host=lower(CASE WHEN url ~ '^https?://\['
+    THEN substring(url FROM '^https?://\[([^]]+)\]') ELSE substring(url FROM '^https?://([^/:?#]+)') END),
+    port=COALESCE(substring(url FROM '^https?://(?:\[[^]]+\]|[^/:?#]+):([0-9]{1,5})(?:/|$|\?)')::int,
+                  CASE WHEN url LIKE 'https://%' THEN 443 ELSE 80 END)
+WHERE host IS NULL AND url ~ '^https?://';
+
 -- Explicit, ordered finding evidence, independent of mutable/disposable source logs.
 ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS evidence_version BIGINT NOT NULL DEFAULT 0 CHECK (evidence_version >= 0);
 -- NULL: historical report, version unknown. -1: save omitted a version while
@@ -364,6 +447,13 @@ CREATE TABLE IF NOT EXISTS finding_evidence_bindings (
     UNIQUE (finding_id, snapshot_id)
 );
 CREATE INDEX IF NOT EXISTS idx_finding_evidence_order ON finding_evidence_bindings(finding_id, position, id);
+-- Snapshots pin full bytes even after a user removes the original traffic rows.
+CREATE TABLE IF NOT EXISTS finding_evidence_bodies (
+    snapshot_id TEXT NOT NULL REFERENCES finding_evidence_snapshots(id) ON DELETE CASCADE,
+    sha256 TEXT NOT NULL REFERENCES traffic_bodies(sha256),
+    PRIMARY KEY(snapshot_id,sha256)
+);
+CREATE INDEX IF NOT EXISTS idx_finding_evidence_body ON finding_evidence_bodies(sha256);
 
 -- =====================================================================
 -- RETESTS — re-verification of a finding (fixed / still reproducible / unsure).
