@@ -130,6 +130,12 @@ class Registry:
                 if first:
                     await con.execute("UPDATE registry_agents SET run_seconds=0,max_turns=0 "
                                       "WHERE builtin AND (run_seconds<>0 OR max_turns<>0)")
+            # Seed the bundled pentest-tools server on new and existing installations;
+            # ON CONFLICT DO NOTHING preserves user edits to the row.
+            await con.execute(
+                "INSERT INTO registry_mcp(key,name,transport,url,enabled,timeout_seconds) "
+                "VALUES('pentest-tools','Pentest Tools','http','http://pentest-tools:8001/mcp',true,300) "
+                "ON CONFLICT(key) DO NOTHING")
             if await con.fetchval("SELECT EXISTS(SELECT 1 FROM registry_seed_flags WHERE key='agents-v1') AND EXISTS(SELECT 1 FROM registry_agents WHERE key='mainagent')"):
                 return
             async with con.transaction():

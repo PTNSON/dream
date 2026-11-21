@@ -126,14 +126,25 @@ class RuntimeAgent:
         if model is None:
             raise self.model_error or ValueError('no model configured')
         selected = [t for t in self.candidates if t.name in cfg['tools'] and t.name != 'skill']
+        deferred_tools = []
         if cfg['role'] not in ('reporter','goals','mainagent'):
+            from .mcp_runtime import DeferredGate, attach
+            gate = DeferredGate([])
             if 'skill' in cfg['tools']:
-                selected += tools.make_skill_tools(self.store, self.key, cfg['skills'])
-            from .mcp_runtime import attach
+                wanted = set(cfg['skills'])
+                gated_keys = {key for s in skillkit.get_registry(CONFIG.skills_dir)
+                              if s.name in wanted for key in s.mcps}
+                gate = DeferredGate([m['key'] for m in cfg['mcp'] if m['key'] in gated_keys])
+                selected += tools.make_skill_tools(self.store, self.key, cfg['skills'], unlock=gate.unlock)
             from .execution import actions_allowed
             if actions_allowed():
-                selected += await attach(stack, cfg['mcp'], browser=self._browser,
+                direct = [m for m in cfg['mcp'] if m['key'] not in gate.locked]
+                gated = [m for m in cfg['mcp'] if m['key'] in gate.locked]
+                selected += await attach(stack, direct, browser=self._browser,
                                          workdir=(self.browser_context or {}).get('workdir'))
+                deferred_tools = await attach(stack, gated, gate=gate, browser=self._browser,
+                                              workdir=(self.browser_context or {}).get('workdir'))
+                selected += deferred_tools
         if len({t.name for t in selected}) != len(selected):
             raise ValueError('duplicate tool names after runtime assembly')
         body = cfg['prompt']
@@ -157,6 +168,12 @@ class RuntimeAgent:
                        'run_command for playwright-cli; load the playwright-cli skill and its references when assigned. MCP and CLI have separate '
                        'cookies/DOM refs: keep one interface for an authentication flow or explicitly transfer '
                        'storage state. After Resume, navigate again and obtain fresh snapshot refs.')
+        if deferred_tools:
+            system += ('\n<available-deferred-tools>\n'
+                       + ''.join(f'- {t.name}\n' for t in deferred_tools)
+                       + '</available-deferred-tools>\n'
+                       'These tools are locked until you load the skill that provides them '
+                       'with skill(name="<skill>").')
         hardened = tools.harden([tool.model_copy() for tool in selected], workdir=self.workdir)
         node = ToolNode(hardened, awrap_tool_call=intercept_tool_calls(self.store, self.key))
         return create_react_agent(model, node, prompt=system, **self.options)

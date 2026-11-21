@@ -14,7 +14,7 @@ from ..config import CONFIG
 from ..skillkit import get_registry
 
 
-def make_skill_tools(store, agent_key: str, skill_names: list[str]) -> list:
+def make_skill_tools(store, agent_key: str, skill_names: list[str], unlock=None) -> list:
     wanted = set(skill_names or [])
     visible = [s for s in get_registry(CONFIG.skills_dir) if s.name in wanted]
     if not visible:
@@ -44,6 +44,9 @@ def make_skill_tools(store, agent_key: str, skill_names: list[str]) -> list:
                 await store.log_skill_usage(agent_key, name)
             except Exception:  # noqa: BLE001 — usage logging is best-effort
                 pass
+        unlocked = s.mcps if (s.mcps and unlock) else ()
+        if unlocked:
+            unlock(unlocked)
         return {
             "name": s.name,
             "directory": s.directory,
@@ -51,7 +54,8 @@ def make_skill_tools(store, agent_key: str, skill_names: list[str]) -> list:
             "references": sorted(str(p.relative_to(root)).replace('\\', '/') for p in root.rglob('*.md') if p.name != 'SKILL.md'),
             "note": (f"Run bundled scripts with run_command, e.g. "
                      f'python "{s.directory}/scripts/<script>.py" --help. '
-                     'Read supporting documents with skill(name, reference="references/<file>.md").'),
+                     'Read supporting documents with skill(name, reference="references/<file>.md").'
+                     + (f" Unlocked MCP servers: {', '.join(unlocked)}." if unlocked else "")),
         }
 
     return [

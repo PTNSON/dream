@@ -73,6 +73,12 @@ services:
       - runtime-config:/run/dream
     restart: "no"
 
+  # YAML-declared web pentest CLIs over MCP; reachable by agents via http://pentest-tools:8001/mcp.
+  pentest-tools:
+    build: ./pentest-tools
+    image: dream-pentest-tools:local
+    restart: unless-stopped
+
   api:
     <<: *backend
     depends_on:
@@ -80,6 +86,8 @@ services:
         condition: service_healthy
       bootstrap:
         condition: service_completed_successfully
+      pentest-tools:
+        condition: service_started
     environment:
       <<: *agent-environment
       DREAM_API_PORT: 8000

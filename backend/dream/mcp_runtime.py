@@ -88,7 +88,22 @@ async def discover(server):
                     for t in await listed(client)]
 
 
-async def attach(stack, servers, *, browser=None, workdir=None):
+class DeferredGate:
+    """MCP servers locked until the agent loads the providing skill (Weaver-style defer).
+
+    Locked tools are attached with their real schemas but reject calls until
+    unlock() marks their server; the skill meta-tool calls unlock() when the
+    agent loads a skill whose frontmatter declares these servers.
+    """
+
+    def __init__(self, server_keys):
+        self.locked = set(server_keys)
+
+    def unlock(self, server_keys):
+        self.locked.difference_update(server_keys)
+
+
+async def attach(stack, servers, *, browser=None, workdir=None, gate=None):
     result = []
     for server in servers:
         from .browser_runtime import managed_browser
@@ -111,8 +126,12 @@ async def attach(stack, servers, *, browser=None, workdir=None):
             stack.push_async_callback(save)
         for definition in definitions:
             name = runtime_tool_name(server['key'], definition.name)
-            def factory(bound_client, tool_name, timeout, owner=owned_browser, flag=used):
+            def factory(bound_client, tool_name, timeout, owner=owned_browser, flag=used,
+                        gate=gate, server_key=server['key']):
                 async def call(**arguments):
+                    if gate and server_key in gate.locked:
+                        return ("Error: this tool is locked — load the skill that provides it "
+                                "first by calling the skill tool with its name.")
                     if owner:
                         await owner.guard(tool_name, arguments)
                         if tool_name == 'browser_close':
