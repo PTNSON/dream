@@ -16,6 +16,7 @@ from typing import Callable, Optional
 from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.checkpoint.memory import MemorySaver
 
+from ..agent_logging import current_agent_session
 from ..config import CONFIG
 from ..llm import get_model
 from ..message_history import complete_invalid_tool_calls
@@ -147,11 +148,73 @@ def _with_summary(summary: str, messages: list) -> list:
     return list(messages)
 
 
+def _thread_key(config) -> str:
+    """Identity of the current model conversation.
+
+    Prefers the invoke_agent recorder session (unique per planner round / worker run,
+    including planner rounds that carry no graph thread_id); falls back to the graph
+    thread_id for checkpointer-backed runs; direct/test calls without either share one
+    key. Compaction state (watermark) is scoped to this key.
+    """
+    rec = current_agent_session()
+    if rec is not None and getattr(rec, "session_id", None) is not None:
+        return f"session:{rec.session_id}"
+    tid = ((config or {}).get("configurable") or {}).get("thread_id")
+    if tid is not None:
+        return f"thread:{tid}"
+    return "direct"
+
+
+def _sanitize(messages: list) -> list:
+    """Drop orphan ToolMessages and unpaired tool_calls (Weaver's PairToolBlocks).
+
+    Compaction keeps a contiguous recent suffix, so a cut can start the window on a
+    ToolMessage whose AIMessage parent was folded into the summary, or end it on
+    tool_calls whose results are no longer present. Sent verbatim, OpenAI-compatible
+    providers reject the former with a 400 ("'tool' must be a response to a preceding
+    message with 'tool_calls'"). invalid_tool_calls entries are repaired into
+    ToolMessages by complete_invalid_tool_calls, so they count as real call ids here.
+    Messages left with neither content nor calls are dropped. Rebuilds messages
+    instead of mutating them (the hook must not alter checkpoint state).
+    """
+    call_ids, result_ids = set(), set()
+    for m in messages:
+        for call in (list(getattr(m, "tool_calls", None) or [])
+                     + list(getattr(m, "invalid_tool_calls", None) or [])):
+            if isinstance(call, dict) and call.get("id"):
+                call_ids.add(call["id"])
+        if getattr(m, "type", None) == "tool" and getattr(m, "tool_call_id", None):
+            result_ids.add(m.tool_call_id)
+    out = []
+    for m in messages:
+        if getattr(m, "type", None) == "tool":
+            if getattr(m, "tool_call_id", None) in call_ids:
+                out.append(m)
+            continue
+        calls = list(getattr(m, "tool_calls", None) or [])
+        invalid = list(getattr(m, "invalid_tool_calls", None) or [])
+        if calls:
+            kept = [c for c in calls if isinstance(c, dict) and c.get("id") in result_ids]
+            if len(kept) != len(calls):
+                m = m.model_copy(update={"tool_calls": kept})
+                calls = kept
+        if invalid:
+            kept = [c for c in invalid if isinstance(c, dict) and c.get("id") in result_ids]
+            if len(kept) != len(invalid):
+                m = m.model_copy(update={"invalid_tool_calls": kept})
+                invalid = kept
+        if not calls and not invalid and not getattr(m, "content", None):
+            continue
+        out.append(m)
+    return out
+
+
 async def _compact(messages: list, state: dict, budget: int) -> list:
     """Return the messages to send to the model: running summary + a raw recent window.
 
-    state = {"summary": str, "watermark": int} persists across steps of one intent run;
-    messages[:watermark] is already folded into the summary. Never returns an empty list.
+    state = {"summary": str, "thread": key, "watermark": int} persists across steps of
+    one intent run; messages[:watermark] is already folded into the summary. The caller
+    resets watermark when the thread key changes. Never returns an empty list.
     """
     watermark = state["watermark"]
     active = messages[watermark:]
@@ -170,7 +233,7 @@ async def _compact(messages: list, state: dict, budget: int) -> list:
     idx = _clean_start(active, idx)
     prefix, recent = active[:idx], active[idx:]
     if prefix:
-        state["summary"] = await _summarize(state["summary"], prefix)
+        state["summary"] = await _summarize(state["summary"], _sanitize(prefix))
         state["watermark"] = watermark + idx
     if not recent:
         recent = [HumanMessage("[Continuing the assigned intent.]")]
@@ -183,13 +246,21 @@ def make_pre_model_hook(drain_steer: Optional[Callable[[], Optional[str]]] = Non
 
     Returns a hook usable as create_react_agent(pre_model_hook=...). Compaction summarizes
     the older history into a running summary and keeps recent turns raw, sending the result
-    via `llm_input_messages` without mutating stored checkpoint state. Workers with a Store
-    also pull operator commands from DB; stable message IDs let restored synchronous
-    checkpoints deduplicate corrections.
+    via `llm_input_messages` without mutating stored checkpoint state. The watermark is
+    scoped to the current session/thread: the planner graph lives across the whole
+    exploration while each round starts a fresh message array, so a stale watermark would
+    cut the new round down to orphan ToolMessages (provider 400). The summary carries
+    across rounds; only the watermark resets. Workers with a Store also pull operator
+    commands from DB; stable message IDs let restored synchronous checkpoints deduplicate
+    corrections.
     """
-    compaction = {"summary": "", "watermark": 0}
+    compaction = {"summary": "", "thread": None, "watermark": 0}
 
-    async def pre_model_hook(state):
+    async def pre_model_hook(state, config=None):
+        thread = _thread_key(config)
+        if thread != compaction["thread"]:
+            compaction["thread"] = thread
+            compaction["watermark"] = 0
         messages = complete_invalid_tool_calls(state["messages"])
         updates: dict = {}
         if store is not None:
@@ -204,7 +275,8 @@ def make_pre_model_hook(drain_steer: Optional[Callable[[], Optional[str]]] = Non
                 steer = HumanMessage(_STEER_PREFIX.format(msg=msg))
                 messages.append(steer)
                 updates.setdefault('messages', []).append(steer)  # persist into state
-        updates["llm_input_messages"] = await _compact(messages, compaction, CONFIG.compaction_tokens)
+        updates["llm_input_messages"] = _sanitize(
+            await _compact(messages, compaction, CONFIG.compaction_tokens))
         return updates
 
     return pre_model_hook

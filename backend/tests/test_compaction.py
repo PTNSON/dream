@@ -16,7 +16,7 @@ from langgraph.prebuilt import create_react_agent
 from pydantic import Field
 
 from dream.agents import _shared
-from dream.agents._shared import _compact, _count_tokens, make_pre_model_hook
+from dream.agents._shared import _compact, _count_tokens, _sanitize, make_pre_model_hook
 from dream.message_history import complete_invalid_tool_calls
 
 
@@ -165,6 +165,92 @@ class CompactionHookTests(unittest.IsolatedAsyncioTestCase):
             result = await _compact(msgs, state, budget=30000)
         self.assertEqual(state["summary"], "S1")
         self.assertIn("S1", result[0].content)
+
+
+class SanitizeTests(unittest.TestCase):
+    """_sanitize is the provider-400 guard (Weaver PairToolBlocks parity)."""
+
+    def test_orphan_leading_tool_messages_are_dropped(self):
+        msgs = [ToolMessage(content="orphan", tool_call_id="ghost"),
+                HumanMessage("hi"),
+                AIMessage(content="", tool_calls=[{"name": "echo", "args": {"x": "a"}, "id": "c1"}]),
+                ToolMessage(content="ok", tool_call_id="c1")]
+        out = _sanitize(msgs)
+        self.assertEqual([m.type for m in out], ["human", "ai", "tool"])
+        self.assertEqual(out[0].content, "hi")
+
+    def test_unpaired_tool_calls_stripped_and_emptied_ai_dropped(self):
+        msgs = [HumanMessage("hi"),
+                AIMessage(content="", tool_calls=[{"name": "echo", "args": {"x": "a"}, "id": "c9"}]),
+                AIMessage(content="done")]
+        out = _sanitize(msgs)
+        self.assertEqual([m.type for m in out], ["human", "ai"])
+        self.assertEqual(out[-1].content, "done")
+        self.assertEqual(out[-1].tool_calls, [])
+
+    def test_invalid_tool_call_repair_is_not_an_orphan(self):
+        assistant = AIMessage(content="", tool_calls=[
+            {"name": "echo", "args": {"x": "ok"}, "id": "valid"}],
+            invalid_tool_calls=[{"name": "echo", "args": "{broken", "id": "invalid",
+                                 "error": "JSONDecodeError"}])
+        msgs = complete_invalid_tool_calls([HumanMessage("start"), assistant])
+        out = _sanitize(msgs)
+        self.assertEqual([m.tool_call_id for m in out if isinstance(m, ToolMessage)],
+                         ["invalid"])
+
+    def test_pass_through_when_history_is_well_formed(self):
+        msgs = _long_history(pairs=3)
+        self.assertEqual(_sanitize(msgs), msgs)
+
+
+class CompactionStaleWatermarkTests(unittest.IsolatedAsyncioTestCase):
+    """The planner 400: a stale watermark cuts a new round to orphan ToolMessages."""
+
+    async def _overflow_once(self, hook, budget):
+        from dataclasses import replace
+        small = replace(_shared.CONFIG, compaction_tokens=budget)
+        with patch.object(_shared, "get_model", return_value=RecordingModel(reply="S1")), \
+                patch.object(_shared, "CONFIG", small):
+            await hook({"messages": _long_history(pairs=10)})
+
+    async def test_stale_watermark_orphans_are_sanitized(self):
+        hook = make_pre_model_hook()
+        await self._overflow_once(hook, budget=2000)  # watermark=21, summary="S1"
+        # New round under budget whose stale slice (messages[21:]) would start on an
+        # orphan ToolMessage (index 21 is a tool: 2 lead messages + 15 complete pairs).
+        round2 = [HumanMessage("round 2"), HumanMessage("note")]
+        for i in range(15):
+            round2.append(AIMessage(content="", tool_calls=[
+                {"name": "echo", "args": {"x": "a"}, "id": f"r{i}"}]))
+            round2.append(ToolMessage(content="ok", tool_call_id=f"r{i}"))
+        out = await hook({"messages": round2})
+        sent = out["llm_input_messages"]
+        self.assertEqual(sent[0].type, "human")          # summary/placeholder first
+        self.assertNotEqual(sent[1].type, "tool")        # never begin on an orphan tool
+        seen_results = {m.tool_call_id for m in sent if isinstance(m, ToolMessage)}
+        for m in sent:
+            for call in getattr(m, "tool_calls", None) or []:
+                self.assertIn(call["id"], seen_results)  # every call keeps its result
+
+    async def test_watermark_resets_on_new_session_summary_carried(self):
+        hook = make_pre_model_hook()
+        with patch.object(_shared, "current_agent_session",
+                          return_value=_FakeRecorder(1)):
+            await self._overflow_once(hook, budget=2000)
+        rec = RecordingModel(reply="S2")
+        with patch.object(_shared, "current_agent_session",
+                          return_value=_FakeRecorder(2)), \
+                patch.object(_shared, "get_model", return_value=rec):
+            out = await hook({"messages": [HumanMessage("fresh round prompt")]})
+        sent = out["llm_input_messages"]
+        self.assertEqual(rec.calls, 0)                 # under budget: no re-summarize
+        self.assertEqual(sent[0].content, "[Compacted history summary]\nS1")
+        self.assertEqual(sent[1].content, "fresh round prompt")
+
+
+class _FakeRecorder:
+    def __init__(self, session_id):
+        self.session_id = session_id
 
 
 if __name__ == "__main__":
