@@ -136,6 +136,18 @@ class Registry:
                 "INSERT INTO registry_mcp(key,name,transport,url,enabled,timeout_seconds) "
                 "VALUES('pentest-tools','Pentest Tools','http','http://pentest-tools:8001/mcp',true,300) "
                 "ON CONFLICT(key) DO NOTHING")
+            # Seed the pentest-extra server (second toolset of the same image) and
+            # bind it to the worker behind the web-extra skill, once per install.
+            await con.execute(
+                "INSERT INTO registry_mcp(key,name,transport,url,enabled,timeout_seconds) "
+                "VALUES('pentest-extra','Pentest Extra','http','http://pentest-extra:8002/mcp',true,300) "
+                "ON CONFLICT(key) DO NOTHING")
+            async with con.transaction():
+                await con.execute("SELECT pg_advisory_xact_lock(hashtextextended('dream-pentest-extra-seed',0))")
+                if not await con.fetchval("SELECT EXISTS(SELECT 1 FROM registry_seed_flags WHERE key='pentest-extra-v1')"):
+                    await con.execute("INSERT INTO registry_agent_mcp VALUES('worker','pentest-extra') ON CONFLICT DO NOTHING")
+                    await con.execute("INSERT INTO registry_agent_skills VALUES('worker','web-extra') ON CONFLICT DO NOTHING")
+                    await con.execute("INSERT INTO registry_seed_flags VALUES('pentest-extra-v1')")
             if await con.fetchval("SELECT EXISTS(SELECT 1 FROM registry_seed_flags WHERE key='agents-v1') AND EXISTS(SELECT 1 FROM registry_agents WHERE key='mainagent')"):
                 return
             async with con.transaction():

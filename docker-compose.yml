@@ -79,6 +79,16 @@ services:
     image: dream-pentest-tools:local
     restart: unless-stopped
 
+  # Second toolset from the same image (fingerprinting, TLS, CORS/CRLF/SSTI,
+  # smuggling, GraphQL, API brute, JS secrets, 403 bypass, open redirects).
+  pentest-extra:
+    image: dream-pentest-tools:local
+    environment:
+      PENTEST_PORT: 8002
+      PENTEST_SERVER_NAME: pentest-extra
+      PENTEST_TOOLS_DIR: /opt/pentest-tools/tools-extra
+    restart: unless-stopped
+
   api:
     <<: *backend
     depends_on:
@@ -87,6 +97,8 @@ services:
       bootstrap:
         condition: service_completed_successfully
       pentest-tools:
+        condition: service_started
+      pentest-extra:
         condition: service_started
     environment:
       <<: *agent-environment
