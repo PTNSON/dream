@@ -16,6 +16,7 @@ from .budgets import recursion_limit
 from . import skillkit
 from .llm import get_profile_model
 from .interception import intercept_tool_calls
+from .mcp_runtime import DeferredGate
 
 
 def candidate_tools(store, role, workdir, finding_id=None):
@@ -81,6 +82,22 @@ async def seed_catalog(pool):
         await register_tools(pool, role, [StructuredTool.from_function(coroutine=skill, name='skill')])
 
 
+def gated_server_keys(servers, wanted_skills, registry):
+    """MCP servers locked behind skills the agent has not loaded yet.
+
+    Skill frontmatter may declare a server by its registry key OR its display
+    name (UI), so both are matched; the key is what attach() and unlock() use.
+    """
+    declared = {name for s in registry if s.name in wanted_skills for name in s.mcps}
+    return {m['key'] for m in servers if m['key'] in declared or m.get('name') in declared}
+
+
+def locked_mcp_names(tools, locked_server_keys):
+    """Names of MCP tools whose server is still locked (schema not bound)."""
+    return {t.name for t in tools
+            if any(t.name.startswith(f'mcp__{key}__') for key in locked_server_keys)}
+
+
 class _CheckpointModel(BaseChatModel):
     @property
     def _llm_type(self):
@@ -127,14 +144,13 @@ class RuntimeAgent:
             raise self.model_error or ValueError('no model configured')
         selected = [t for t in self.candidates if t.name in cfg['tools'] and t.name != 'skill']
         deferred_tools = []
+        gate = DeferredGate([])
         if cfg['role'] not in ('reporter','goals','mainagent'):
-            from .mcp_runtime import DeferredGate, attach
-            gate = DeferredGate([])
+            from .mcp_runtime import attach
             if 'skill' in cfg['tools']:
                 wanted = set(cfg['skills'])
-                gated_keys = {key for s in skillkit.get_registry(CONFIG.skills_dir)
-                              if s.name in wanted for key in s.mcps}
-                gate = DeferredGate([m['key'] for m in cfg['mcp'] if m['key'] in gated_keys])
+                gate = DeferredGate(list(gated_server_keys(
+                    cfg['mcp'], wanted, skillkit.get_registry(CONFIG.skills_dir))))
                 selected += tools.make_skill_tools(self.store, self.key, cfg['skills'], unlock=gate.unlock)
             from .execution import actions_allowed
             if actions_allowed():
@@ -174,9 +190,25 @@ class RuntimeAgent:
                        + '</available-deferred-tools>\n'
                        'These tools are locked until you load the skill that provides them '
                        'with skill(name="<skill>").')
+        if 'skill' in cfg['tools']:
+            assigned = [s for s in skillkit.get_registry(CONFIG.skills_dir) if s.name in cfg['skills']]
+            if assigned:
+                system += ('\nAssigned skills (load one with skill(name="<name>") to read its instructions; '
+                           'loading a skill unlocks the MCP tools it provides):\n'
+                           + ''.join(f'- {s.name}: {s.description}'
+                                     + (f' (unlocks MCP: {", ".join(s.mcps)})' if s.mcps else '')
+                                     + '\n' for s in assigned))
         hardened = tools.harden([tool.model_copy() for tool in selected], workdir=self.workdir)
         node = ToolNode(hardened, awrap_tool_call=intercept_tool_calls(self.store, self.key))
-        return create_react_agent(model, node, prompt=system, **self.options)
+
+        async def resolve_model(state, runtime):
+            # Bind only the tools whose MCP server is currently unlocked. Locked
+            # tools stay executable in the ToolNode (the gate rejects calls) but
+            # their schemas cost no context until the providing skill is loaded.
+            bound = [t for t in hardened if t.name not in locked_mcp_names(hardened, gate.locked)]
+            return model.bind_tools(bound)
+
+        return create_react_agent(resolve_model, node, prompt=system, **self.options)
 
     async def ainvoke(self, inputs, config=None, **kwargs):
         cfg = await self.settings()
