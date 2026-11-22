@@ -77,3 +77,27 @@ def matching_block(rules, asset_type, payload):
 async def list_blocks(con, enabled_only=False):
     where = 'WHERE enabled' if enabled_only else ''
     return await con.fetch(f'SELECT * FROM asset_block_rules {where} ORDER BY id DESC')
+
+
+# Weaver-parity built-in asset blocklist: fuzzy-domain matches for government and
+# education sites, ported from ScopeWeaver's seedDefaultAssetInterceptRules. Seeded
+# once (flag-gated); a user's later disable or delete is never resurrected.
+_DEFAULT_ASSET_BLOCKS = [
+    ('fuzzy_domain', '.gov', '[Built-in] Government websites (.gov)'),
+    ('fuzzy_domain', '.gov.cn', '[Built-in] Government websites (.gov.cn)'),
+    ('fuzzy_domain', '.edu', '[Built-in] Education websites (.edu)'),
+    ('fuzzy_domain', '.edu.cn', '[Built-in] Education websites (.edu.cn)'),
+]
+
+
+async def seed_default_asset_blocks(con):
+    """Insert the built-in .gov/.edu asset blocks once (flag-gated)."""
+    inserted = await con.fetchval(
+        "INSERT INTO registry_seed_flags(key) VALUES('asset-block-default-rules-v1') "
+        "ON CONFLICT DO NOTHING RETURNING key")
+    if not inserted:
+        return
+    for kind, pattern, note in _DEFAULT_ASSET_BLOCKS:
+        await con.execute(
+            "INSERT INTO asset_block_rules(enabled, kind, pattern, note) VALUES(true,$1,$2,$3)",
+            kind, pattern, note)

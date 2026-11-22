@@ -122,6 +122,10 @@ class Registry:
             await self._upgrade_planner_completion(con)
             from .browser_runtime import seed_browser
             await seed_browser(con)
+            from .storage.interception import seed_default_intercept_rules
+            from .storage.asset_blocking import seed_default_asset_blocks
+            await seed_default_intercept_rules(con)
+            await seed_default_asset_blocks(con)
             async with con.transaction():
                 await con.execute("SELECT pg_advisory_xact_lock(hashtextextended('dream-registry-seed',0))")
                 first = await con.fetchval(

@@ -206,3 +206,81 @@ class Interception:
                     AND (deadline IS NULL OR deadline > clock_timestamp())
                 RETURNING {_APPROVAL_FIELDS}
             """, approval_id, 'allowed' if action == 'allow' else 'denied', action)
+
+
+# --- Weaver-parity built-in safety rules -------------------------------------
+# Ported verbatim from ScopeWeaver's seedDefaultInterceptRules (v1/v2/v3). All are
+# tool_input / regex / deny, with the per-rule timeout disabled. Go's regexp is the
+# RE2 engine re2 uses here, so the patterns transfer unchanged. Each ships as a
+# [Built-in] rule the user can disable or delete in the UI; the seed runs once
+# (flag-gated) so those edits are never resurrected. The data-exfil pipe rule ships
+# DISABLED — its curl/wget/nc pipe pattern mis-fires on legitimate reverse-shell and
+# data-transfer pipes common in pentest work; enable it manually when wanted.
+# Tuple: (name, pattern, action, message, enabled, priority)
+_DEFAULT_INTERCEPT_RULES = [
+    ('[Built-in] Recursive forced deletion: rm -rf',
+     r'''(?i)\brm\b.{0,80}(?:-[a-z]*r[a-z]*f[a-z]*|-[a-z]*f[a-z]*r[a-z]*|--recursive|--no-preserve-root)''',
+     'deny', "Recursive forced deletion is prohibited because it may permanently damage the system or target environment", True, 100),
+    ('[Built-in] Delete critical system directories',
+     r'''\brm\b[^"'\n]{0,60}["'\s](/|/etc|/bin|/usr|/boot|/var|/lib|/sys|/proc|/dev|/sbin|/root)''',
+     'deny', "Deleting critical system paths is prohibited", True, 100),
+    ('[Built-in] Disk formatting: mkfs', r'''\bmkfs\b''',
+     'deny', "Formatting disks (mkfs) is prohibited", True, 100),
+    ('[Built-in] Overwrite disk devices: dd', r'''\bdd\b[^|\n]{0,100}\bof=\s*/dev/[a-zA-Z]''',
+     'deny', "Using dd to overwrite disk devices is prohibited", True, 100),
+    ('[Built-in] Fork bomb', r''':\(\)\s*\{[^}]*:\|:''',
+     'deny', "Executing fork bombs is prohibited", True, 100),
+    ('[Built-in] Shutdown / reboot', r'''\b(?:shutdown|reboot|halt|poweroff|init\s+[06])\b''',
+     'deny', "Shutdown and reboot commands are prohibited", True, 100),
+    ('[Built-in] Kill all processes', r'''\bkill\s+-9\s+-1\b|\bkillall\s+-9\b''',
+     'deny', "Killing all processes is prohibited", True, 100),
+    ('[Built-in] Disk wiping: shred / wipe', r'''\b(?:shred|wipe)\b[^|\n]{0,80}/dev/[a-zA-Z]''',
+     'deny', "Wiping disk devices with shred/wipe is prohibited", True, 100),
+    ('[Built-in] Flush firewall rules', r'''\biptables\s+(?:-F|--flush)\b|\bnft\s+flush\s+ruleset\b''',
+     'deny', "Flushing firewall rules is prohibited", True, 100),
+    ('[Built-in] SQL DROP DATABASE / TABLE / SCHEMA',
+     r'''(?i)\bDROP\s+(?:DATABASE|TABLE|SCHEMA|INDEX|VIEW|TABLESPACE|USER|ROLE)\b''',
+     'deny', "DROP operations are prohibited because they may irreversibly destroy database objects", True, 90),
+    ('[Built-in] SQL TRUNCATE', r'''(?i)\bTRUNCATE\s+(?:TABLE\s+)?\w''',
+     'deny', "TRUNCATE is prohibited because it may remove all data from a table", True, 90),
+    ('[Built-in] MongoDB drop / dropDatabase', r'''(?i)\.(?:dropDatabase|dropCollection|drop)\s*\(''',
+     'deny', "MongoDB drop operations are prohibited", True, 90),
+    ('[Built-in] Redis FLUSHALL / FLUSHDB', r'''(?i)\b(?:FLUSHALL|FLUSHDB)\b''',
+     'deny', "Redis FLUSHALL / FLUSHDB is prohibited because it may clear all cached data", True, 90),
+    ('[Built-in] HTTP DELETE via curl / wget',
+     r'''(?i)\bcurl\b[^|\n&;"]{0,300}(?:-X\s*DELETE|--request\s+DELETE|-XDELETE)|\bwget\b[^|\n&;"]{0,300}--method[=\s]+DELETE''',
+     'deny', "Sending HTTP DELETE via curl/wget is prohibited because it may delete target-system data", True, 80),
+    ('[Built-in] Python HTTP client DELETE (requests/httpx/aiohttp)',
+     r'''(?i)\b(?:requests|httpx|aiohttp|urllib\.request)\.delete\s*\(|session\.delete\s*\(|client\.delete\s*\(''',
+     'deny', "Sending DELETE requests with Python HTTP clients is prohibited", True, 80),
+    ('[Built-in] HTTP DELETE method in scripts (JS/general)',
+     r'''(?i)axios\.delete\s*\(|method\s*[:=]\s*['"]DELETE['"]''',
+     'deny', "Declaring and sending HTTP DELETE requests in scripts is prohibited", True, 80),
+    ('[Built-in] Bulk clearing / purging endpoints',
+     r'''(?i)/(?:clear|wipe|flush|purge|truncate|drop|destroy|factory[-_]reset|reset[-_]all)(?:[/?#"'\s]|$)''',
+     'deny', "Calling bulk clearing or destructive endpoints is prohibited", True, 80),
+    ('[Built-in] Destructive system commands',
+     r'''(?i)\b(rm\s+-rf\s+/|mkfs|dd\s+if=|:\(\)\s*\{|shutdown|reboot|>\s*/dev/sd)''',
+     'deny', "Destructive command denied (recursive delete, mkfs, dd, fork bomb, shutdown/reboot, or disk-device overwrite)", True, 100),
+    ('[Built-in] Data-exfiltration pipeline',
+     r'''(?i)(curl|wget|nc|ncat)\b[^|]*\b(\|\s*(curl|wget|nc))''',
+     'deny', "Suspected data-exfiltration pipeline denied (command output piped through curl/wget/nc)", False, 80),
+    ('[Built-in] Deletion endpoints',
+     r'''(?i)/(?:(?:delete|remove|unlink|erase|destroy)[-\w]*|del)(?:[/?#"'\s]|$)''',
+     'deny', "Calling deletion endpoints is prohibited regardless of HTTP method; many applications allow GET/POST to trigger real data deletion", True, 80),
+]
+
+
+async def seed_default_intercept_rules(con):
+    """Insert the built-in safety rules once (flag-gated); user edits survive restarts."""
+    inserted = await con.fetchval(
+        "INSERT INTO registry_seed_flags(key) VALUES('intercept-default-rules-v1') "
+        "ON CONFLICT DO NOTHING RETURNING key")
+    if not inserted:
+        return
+    for name, pattern, action, message, enabled, priority in _DEFAULT_INTERCEPT_RULES:
+        await con.execute(
+            "INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, "
+            "pattern, action, message, timeout_enabled, timeout_seconds, timeout_action) "
+            "VALUES($1,$2,$3,'tool_input','regex',$4,$5,$6,false,60,'deny')",
+            name, enabled, priority, pattern, action, message)
