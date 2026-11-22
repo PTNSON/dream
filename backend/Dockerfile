@@ -1,26 +1,79 @@
-# Dream — bundled toolchain image.
-# Ships the runtimes + CLI tools the agents' run_command / api-recon scripts need, so the
-# worker's "hands" work out of the box AND the whole system runs isolated in a container.
+# Dream — bundled toolchain image (Kali-based).
+# Ships the runtimes + the full web-pentest CLI toolchain the agents invoke directly
+# through run_command, so the worker's "hands" work out of the box with NO MCP wrapper
+# and NO separate pentest containers. The browser (Playwright) stays as-is.
+#
+# Base is kalilinux/kali-rolling because the pentest CLIs (ffuf, nuclei, dalfox, katana,
+# httpx, whatweb, nikto, sqlmap, arjun, wafw00f, dirb, testssl) ship in Kali's apt repos;
+# the exact install recipe below is the one the standalone pentest image already built.
 FROM node:22-bookworm-slim AS browser-dependencies
 WORKDIR /opt/dream-browser
 COPY browser/package.json browser/package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
 
-FROM python:3.12-slim
+FROM kalilinux/kali-rolling
 
 ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     DEBIAN_FRONTEND=noninteractive
 
-# --- system + recon toolchain (apt) ---
+# --- system + python + web-pentest toolchain (apt) ---
+# `python-is-python3` gives /usr/bin/python so the ENTRYPOINT below works unchanged.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates curl wget git jq unzip ripgrep \
         dnsutils iputils-ping netcat-openbsd whois nmap \
-    && apt-get clean && rm -rf /var/lib/apt/lists/*
+        python3 python3-pip python-is-python3 \
+        ffuf nuclei sqlmap nikto katana httpx-toolkit dalfox arjun wafw00f dirb \
+        whatweb testssl.sh golang-go gcc libc6-dev libtree-sitter-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+# Go-built tools via the module proxy (jsluice needs cgo + tree-sitter headers).
+RUN go install github.com/dwisiswant0/crlfuzz/cmd/crlfuzz@latest \
+    && go install github.com/assetnote/kiterunner/cmd/kiterunner@latest \
+    && CGO_ENABLED=1 go install github.com/BishopFox/jsluice/cmd/jsluice@latest \
+    && cp /root/go/bin/crlfuzz /root/go/bin/jsluice /usr/local/bin/ \
+    && mv /root/go/bin/kiterunner /usr/local/bin/kr \
+    && rm -rf /root/go
+
+# Single-file tools from git; no packaged binaries upstream.
+RUN git clone --depth 1 https://github.com/defparam/smuggler /opt/smuggler \
+    && ln -s /opt/smuggler/smuggler.py /usr/local/bin/smuggler \
+    && git clone --depth 1 https://github.com/devanshbatham/OpenRedireX /opt/openredirex \
+    && ln -s /opt/openredirex/openredirex.py /usr/local/bin/OpenRedireX \
+    && git clone --depth 1 https://github.com/s0md3v/Corsy /opt/corsy \
+    && ln -s /opt/corsy/corsy.py /usr/local/bin/corsy \
+    && git clone --depth 1 https://github.com/vladko312/SSTImap /opt/sstimap \
+    && git clone --depth 1 https://github.com/devploit/nomore403 /opt/nomore403 \
+    && cd /opt/nomore403 && go build -o /usr/local/bin/nomore403 . \
+    && chmod +x /opt/smuggler/smuggler.py /opt/openredirex/openredirex.py /opt/corsy/corsy.py
+
+# jwt_tool has no reliable Kali package; install upstream and expose the binary.
+RUN git clone --depth 1 https://github.com/ticarpi/jwt_tool /opt/jwt_tool \
+    && chmod +x /opt/jwt_tool/jwt_tool.py \
+    && ln -s /opt/jwt_tool/jwt_tool.py /usr/local/bin/jwt_tool
+
+# Lean wordlist set from SecLists (the full seclists package is ~1GB).
+RUN mkdir -p /usr/share/wordlists/dirb /usr/share/wordlists/seclists \
+    && curl -fsSL -o /usr/share/wordlists/dirb/common.txt \
+        https://raw.githubusercontent.com/danielmiessler/SecLists/master/Discovery/Web-Content/common.txt \
+    && curl -fsSL -o /usr/share/wordlists/seclists/directories.txt \
+        https://raw.githubusercontent.com/danielmiessler/SecLists/master/Discovery/Web-Content/raft-medium-directories.txt \
+    && curl -fsSL -o /usr/share/wordlists/seclists/words.txt \
+        https://raw.githubusercontent.com/danielmiessler/SecLists/master/Discovery/Web-Content/raft-medium-words.txt \
+    && curl -fsSL -o /usr/share/wordlists/seclists/api-endpoints.txt \
+        https://raw.githubusercontent.com/danielmiessler/SecLists/master/Discovery/Web-Content/api/api-endpoints.txt \
+    && curl -fsSL -o /usr/share/wordlists/seclists/parameters.txt \
+        https://raw.githubusercontent.com/danielmiessler/SecLists/master/Discovery/Web-Content/burp-parameter-names.txt \
+    && mkdir -p /usr/share/wordlists/kiterunner \
+    && curl -fsSL -o /tmp/routes-small.kite.tar.gz \
+        https://wordlists-cdn.assetnote.io/data/kiterunner/routes-small.kite.tar.gz \
+    && tar -xzf /tmp/routes-small.kite.tar.gz -C /usr/share/wordlists/kiterunner \
+    && rm /tmp/routes-small.kite.tar.gz
 
 WORKDIR /app
 
-# Pinned MCP/CLI/test packages; Chromium is downloaded at build time, never by an agent.
+# Node runtime + browser deps copied from the Debian stage (glibc-compatible with Kali);
+# Chromium is downloaded at build time, never by an agent.
 COPY --from=browser-dependencies /usr/local/bin/node /usr/local/bin/node
 COPY --from=browser-dependencies /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 COPY --from=browser-dependencies /opt/dream-browser /opt/dream-browser
@@ -32,10 +85,15 @@ RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && ln -s /opt/dream-browser/node_modules/playwright/cli.js /usr/local/bin/playwright \
     && rm -rf /var/lib/apt/lists/*
 
-# --- Python deps (Dream + optional mitmproxy/checkpointer/ddgs). The api-recon scripts use
-#     only the stdlib; requests is added for ad-hoc scripts the agent may write. ---
+# --- Python deps. Kali's system Python is externally managed (PEP 668), so pip needs
+#     --break-system-packages. Dream deps come first; the pentest CLIs implemented in
+#     Python (xsstrike, clairvoyance, sstimap) and their shared libs come second. ---
 COPY requirements.txt ./
-RUN pip install -r requirements.txt && pip install requests
+RUN pip3 install --break-system-packages -r requirements.txt \
+    && pip3 install --break-system-packages requests \
+       xsstrike clairvoyance tldextract faker urllib3 mechanize html5lib pycryptodome \
+    && printf '#!/bin/sh\nexec python3 /opt/sstimap/sstimap.py "$@"\n' > /usr/local/bin/sstimap \
+    && chmod +x /usr/local/bin/sstimap
 
 COPY browser/playwright-cli.cjs /opt/dream-browser/playwright-cli.cjs
 RUN ln -s /opt/dream-browser/playwright-cli.cjs /usr/local/bin/playwright-cli \
