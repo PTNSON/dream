@@ -1,0 +1,27 @@
+Codemap scan — 2026-11-22 (initial generation)
+================================================
+
+No prior codemaps in docs/CODEMAPS/ — this is the first scan, nothing to diff.
+
+Generated:
+  docs/CODEMAPS/architecture.md   (~700 tokens)
+  docs/CODEMAPS/backend.md        (~750 tokens)
+  docs/CODEMAPS/data.md           (~650 tokens)
+  docs/CODEMAPS/frontend.md       (~450 tokens)
+  docs/CODEMAPS/dependencies.md   (~450 tokens)
+  Total ~3000 tokens for whole-architecture load.
+
+Scanned:
+  backend/dream: ~70 modules (engine, 7 agents, 15 tool files, 18 storage mixins,
+    6 prompt files). backend/api: 14 routers. frontend/src: 9 app routes.
+  schema.sql: ~50 tables across 6 groups.
+
+Recent architecture changes reflected (this session's commits):
+  94f04a1  pentest MCP servers -> bundled CLI toolchain (Kali backend image);
+           topology 7 -> 3 running containers; browser stays MCP.
+  5169d28  web-* skills tightened (anti-loop, result recording, phase handoff).
+  bad25e1  Weaver-parity built-in interception (20) + asset-block (4) rules seeded.
+
+Staleness note: docs/ holds ~30 dated ad-hoc design docs (AGENT_*, TASK_*, etc.);
+  the CODEMAPS/ set supersedes them for day-to-day context loading. No code dir
+  scanned was older than this session.
