@@ -185,6 +185,6 @@ class FindingsRead(GraphReader):
             assets = await con.fetch(_ASSETS + '$1 ORDER BY a.id', finding_id)
         detail = await self.node_detail(row['id'], finding_id)
         recorded = detail.get('payload')
-        fields = ('title', 'detail', 'description', 'severity', 'report', 'category', 'vulnclass', 'remediation')
+        fields = ('title', 'detail', 'description', 'severity', 'report', 'category', 'vulnclass', 'remediation', 'poc')
         payload = {key: recorded[key] for key in fields if isinstance(recorded.get(key), str)} if isinstance(recorded, dict) else {}
         return {**detail, 'payload': payload, 'task_goal': row['goal'], 'assets': [dict(asset) for asset in assets]}

@@ -22,7 +22,7 @@ type Finding = {
   assets: FindingAsset[]; parents: string[]; yields: string[]; from_intent: string | null;
   report_status: "missing" | "unversioned" | "current" | "stale";
   payload: { title?: string; detail?: string; description?: string; severity?: string; report?: string;
-    category?: string; vulnclass?: string; remediation?: string };
+    category?: string; vulnclass?: string; remediation?: string; poc?: string };
 };
 type Binding = {
   id: string; role: string; note: string; source_id: string; source_kind: "traffic" | "activity";
@@ -65,6 +65,9 @@ export function FindingDetail({ id }: { id: string }) {
                 <TaskMarkdown value={finding.payload.detail || finding.payload.description || ""} /> :
                 <p className={css.muted}>No summary recorded.</p>}
             </DetailCard>
+            {finding.payload.poc && <DetailCard title="Proof of concept">
+              <pre className="whitespace-pre-wrap break-words overflow-x-auto rounded bg-muted p-3 font-mono text-xs">{finding.payload.poc}</pre>
+            </DetailCard>}
             <FindingEvidence taskId={finding.task_id} findingId={finding.id} />
             <DetailCard title="Report" action={<Tag tone={finding.report_status === "stale" ? "amber" : "neutral"}>
               {reportLabels[finding.report_status]}
