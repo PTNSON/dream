@@ -32,6 +32,66 @@ and report the browser limitation. Artifacts stay under the intent working direc
 Only headless Chromium is bundled; other browsers, desktop attachment, annotation
 windows and interactive test debugging require a separately configured environment.
 
+## MCP browser tools (mcp__browser__*)
+
+The 25 tools below are the live-browser interface (Playwright MCP). Call any of
+them with ONE argument named `payload`: a JSON string of that tool's named
+arguments, e.g. `{"url": "https://example.com"}`. Only the arguments listed as
+required must be present. The page you control is identified by `target` (a ref
+like `e12` from the accessibility snapshot) or `element` (the ref of the specific
+node); exactly one of the two is expected by the action tools.
+
+Element refs come from **browser_snapshot** — take a fresh snapshot after every
+navigation or DOM change; refs expire when the page re-renders. Prefer snapshots
+over screenshots: they are text, cheap, and contain the refs you click on. Use
+**browser_take_screenshot** only to show the user something or when the snapshot
+misses visual layout.
+
+| Tool | Arguments (required marked *) | Purpose |
+|---|---|---|
+| browser_navigate | url* | Open a URL. Scope-checked against the task target. |
+| browser_snapshot | target, filename, depth, boxes | Accessibility tree of the page — your main view. |
+| browser_take_screenshot | element, target, type, filename, fullPage, scale* | PNG of the page (scale* is the filename scale). |
+| browser_click | element, target*, doubleClick, button, modifiers | Click an element ref. |
+| browser_type | element, target*, text*, submit, slowly | Type into an editable element. |
+| browser_fill_form | fields* | Fill several fields at once; fields* = array of `{target, value}` (or ref pairs). |
+| browser_select_option | element, target*, values* | Pick dropdown option(s) by value. |
+| browser_hover | element, target* | Hover over an element. |
+| browser_drag | startElement, startTarget*, endElement, endTarget* | Drag and drop between two refs. |
+| browser_drop | element, target*, paths, data | Drop files (`paths`) or MIME-typed data onto an element; at least one required. |
+| browser_press_key | key* | Press a key, e.g. `"Enter"`, `"Tab"`, `"Control+A"`. |
+| browser_find | text, regex, maxResults, filename | Search the snapshot for text/regexp; returns matching nodes with context — cheaper than a full snapshot when hunting one element. |
+| browser_evaluate | element, target, function*, filename | Run a JS expression on the page (no `return` needed for the last expression). |
+| browser_handle_dialog | accept*, promptText | Accept/dismiss a JS dialog; promptText answers prompts. |
+| browser_wait_for | time, text, textGone | Wait for text to appear/disappear or `time` ms. Use after actions before snapshotting. |
+| browser_tabs | action*, index, url, isolatedContext | `list`, `create`, `close`, `select` tabs. |
+| browser_navigate_back | — | Go back in history. |
+| browser_resize | width*, height* | Resize the window. |
+| browser_emulate_media | colorScheme, reducedMotion, forcedColors, contrast, media | Emulate light/dark scheme etc. for media queries. |
+| browser_console_messages | level*, all, filename | Read console output (`error`, `warning`, `log`...) — great for JS error triage. |
+| browser_network_requests | static*, filter, all, filename | Numbered list of requests since page load (exclude static with static=true). |
+| browser_network_request | index*, part, filename | Full headers/body of one request (use the number from the list). |
+| browser_file_upload | paths | Upload one or more files to an `<input type=file>`. |
+| browser_run_code_unsafe | code, filename | Arbitrary Playwright code in the server process (RCE-equivalent). Prefer browser_evaluate. |
+| browser_close | — | Close the page. |
+
+### Browser MCP workflow
+
+1. `browser_navigate` to the URL (or `browser_tabs` action=list to find the page
+   after Resume), then `browser_snapshot`.
+2. Decide from the snapshot: `browser_find` to locate an element cheaply, then
+   act (click/type/fill_form/select_option).
+3. `browser_wait_for` (text or time) after navigation-triggering actions, then a
+   FRESH `browser_snapshot` — old refs do not survive re-renders.
+4. For JS errors or API traffic, use `browser_console_messages` and
+   `browser_network_requests` + `browser_network_request` instead of guessing.
+
+Notes: MCP browser state is separate from the CLI state and from HTTP tools — a
+login made through MCP is not visible to the CLI and vice versa. On a clean
+Pause/finish Dream saves the MCP browser state and reuses it after Resume; reopen
+the page and snapshot again before acting. Navigation is scope-checked against
+the task target; requests outside the target fail with a scope error.
+
 Read the documents linked below with
 `skill(name="playwright-cli", reference="references/<file>.md")`.
 
