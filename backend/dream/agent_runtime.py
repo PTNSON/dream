@@ -190,10 +190,12 @@ class RuntimeAgent:
                 gated_tools = await attach(stack, gated, gate=gate, browser=self._browser, workdir=workdir)
                 selected += available_tools + gated_tools
             if 'skill' in cfg['tools']:
+                key_of = {m.get('name'): m['key'] for m in cfg['mcp']}
                 def unlock_and_reveal(server_keys):
-                    gate.unlock(server_keys)
+                    keys = [key_of.get(k, k) for k in server_keys]
+                    gate.unlock(keys)
                     return [t.name for t in gated_tools
-                            if any(t.name.startswith(f'mcp__{key}__') for key in server_keys)]
+                            if any(t.name.startswith(f'mcp__{key}__') for key in keys)]
                 selected += tools.make_skill_tools(self.store, self.key, cfg['skills'], unlock=unlock_and_reveal)
                 skills_by_name = {s.name: s for s in skillkit.get_registry(CONFIG.skills_dir)
                                   if s.name in cfg['skills']}
