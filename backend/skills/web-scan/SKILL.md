@@ -16,6 +16,24 @@ as evidence. `run_command` times out around 60s (`DREAM_CMD_TIMEOUT`). nuclei an
 nikto can run long — scope nuclei with `-tags`/`-severity`, and run nikto against
 one host at a time.
 
+## Don't spin (required)
+
+- Scope nuclei from the start (`-tags` or `-severity`); a full template run will blow
+  the timeout and tell you less than a focused one.
+- `search_worker_traces("nuclei <host>")` before scanning — do not re-scan a host
+  another worker already covered.
+- If a scan times out, narrow it (fewer tags, one host); do not re-run the identical
+  broad command.
+
+## Record what you find (required)
+
+- A nuclei/nikto hit is a **candidate**, not a confirmed finding. Where you can,
+  confirm it with the matching web-exploit tool first.
+- Confirmed issue → `report_finding(title, detail, severity, poc, traffic_refs=[...])`,
+  taking severity from the template/output and citing the captured traffic.
+- Low-confidence or informational output → `record_fact(...)` so it is not lost but
+  not over-claimed as a finding.
+
 ## Which tool when
 
 | Situation | Tool |
@@ -56,3 +74,9 @@ clairvoyance https://TARGET/graphql
 ```
 Recovers the schema by probing when introspection is disabled. `-o schema.json`
 to save the recovered schema for later query building.
+
+## Done when → hands off to
+
+Scan output is a worklist, not a verdict. Each real hit should either become a
+`report_finding` (once confirmed, with traffic_refs) or be handed to **web-exploit**
+for confirmation. Do not report raw nuclei hits as findings without confirmation.

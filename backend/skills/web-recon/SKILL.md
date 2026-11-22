@@ -24,6 +24,28 @@ run_command: httpx-toolkit -silent -nc -u http://TARGET -td -sc
 each run scoped; if a crawl or TLS scan needs longer, narrow it (lower depth, one
 host) rather than widening it.
 
+## Don't spin (required)
+
+- Before a slow scan, call `search_worker_traces("<tool> <host>")` — another worker
+  may already have run it; reuse the result instead of repeating it.
+- If a tool times out or returns nothing **twice**, STOP repeating it. Change one
+  thing (narrower scope, different tool, different flag) or move on. Never re-run the
+  identical command a third time.
+- One tool per `run_command`; read its output before deciding the next command.
+
+## Record what you find (required)
+
+A tool run is evidence, but the graph only gets what you write. After each useful run:
+
+| What you found | Tool to record it |
+|---|---|
+| Live service / reachable host:port | `insert_asset(type="service", payload={...})` |
+| An endpoint/path (from katana, jsluice) | `insert_asset(type="endpoint", payload={...})` |
+| Stack / CMS / version / WAF / TLS weakness | `record_fact(summary, detail, evidence=...)` |
+
+`insert_asset` types are only root_domain\|subdomain\|ip\|service\|endpoint — a
+fingerprint or version is NOT an asset, use `record_fact` for it.
+
 ## Which tool when
 
 | Situation | Tool |
@@ -73,8 +95,8 @@ Add `--headers "Cookie: session=..."` to test credentialed reflection.
 ```
 katana -silent -nc -u http://TARGET -d 3 -jc
 ```
-`-d` depth, `-jc` parse JavaScript. Lower depth if it runs long. Feed discovered
-paths into web-discovery and parameterized URLs into web-exploit.
+`-d` depth, `-jc` parse JavaScript. Lower depth if it runs long. Record discovered
+endpoints with `insert_asset(type="endpoint", ...)`.
 
 ### jsluice — mine JavaScript
 ```
@@ -83,3 +105,11 @@ jsluice urls https://TARGET/app.js
 Modes: `urls` (endpoints), `secrets` (keys/tokens), `paths`, `query` (params).
 Target can be a URL or a local .js file you saved. Add `-R` to also match
 uppercase-looking strings.
+
+## Done when → hands off to
+
+Recon is done once the target's stack/WAF/TLS are recorded as facts AND the crawled
+endpoints are saved as assets. That output drives:
+- **web-discovery** — paths/params to fuzz
+- **web-exploit** — parameterized endpoints to test
+- **web-scan** — stack/version to pick templates

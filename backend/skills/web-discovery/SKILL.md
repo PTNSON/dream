@@ -16,6 +16,15 @@ captured and proxy-recorded as evidence. `run_command` times out around 60s
 (`DREAM_CMD_TIMEOUT`), and fuzzers can run long — keep wordlists and scope tight,
 raise `-rate`/threads only when the target tolerates it.
 
+## Don't spin (required)
+
+- Before a long fuzz, call `search_worker_traces("ffuf <host>")` (or the tool you
+  mean) — reuse another worker's run instead of repeating it.
+- If a wordlist finds nothing, do NOT re-run the same wordlist on the same path.
+  Change the wordlist, the extensions, or the path — or move on.
+- If a fuzz times out **twice**, shrink the wordlist or narrow scope; never fire the
+  identical command a third time.
+
 ### Wordlists on the image
 | Path | Use |
 |---|---|
@@ -25,6 +34,17 @@ raise `-rate`/threads only when the target tolerates it.
 | `/usr/share/wordlists/seclists/api-endpoints.txt` | API path discovery |
 | `/usr/share/wordlists/seclists/parameters.txt` | parameter-name fuzzing |
 | `/usr/share/wordlists/kiterunner/routes-small.kite` | compiled API routes (kr) |
+
+## Record what you find (required)
+
+| What you found | Tool to record it |
+|---|---|
+| A hidden path / route that exists | `insert_asset(type="endpoint", payload={...})` |
+| Hidden parameters on an endpoint | `record_fact(summary, detail)` — list the param names |
+| A 403/40x bypass that worked | `record_fact(...)`; if it exposes data, treat as a finding |
+
+Recording params as facts is what lets web-exploit pick them up — an unrecorded
+arjun result is lost to the next phase.
 
 ## Which tool when
 
@@ -51,7 +71,7 @@ extensions. Add `-rate 100 -t 40` to tune speed.
 arjun --stable -u http://TARGET/endpoint -m GET
 ```
 `-m GET|POST`. Add `--headers "Cookie: session=abc"` for authenticated endpoints.
-Feed discovered parameters into sqlmap/dalfox in web-exploit.
+Record discovered parameters with `record_fact` so web-exploit can use them.
 
 ### kr (kiterunner) — API route brute-force
 ```
@@ -78,3 +98,9 @@ nomore403 -f /opt/nomore403/payloads -u https://TARGET/admin
 ```
 Rewrites the request with header tricks, method switching, path case/encoding.
 Add `-H "Cookie: session=..."` for authenticated checks.
+
+## Done when → hands off to
+
+Discovery is done once the new paths are saved as assets and the discovered
+parameters are recorded as facts. That feeds **web-exploit**: each parameter is a
+candidate for sqlmap (SQLi), dalfox/xsstrike (XSS) or sstimap (SSTI).
