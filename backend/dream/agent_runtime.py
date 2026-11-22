@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from contextlib import AsyncExitStack
 
@@ -98,6 +99,34 @@ def locked_mcp_names(tools, locked_server_keys):
             if any(t.name.startswith(f'mcp__{key}__') for key in locked_server_keys)}
 
 
+def _history_skill_calls(inputs):
+    """Skill names previously loaded in a resumed conversation.
+
+    Mirrors Weaver's seedUnlockFromHistory (deferred.go C2): each graph rebuild
+    starts with a fresh gate, so replay past skill() calls to keep their MCP
+    tools unlocked across Resume. inputs['messages'] holds the full history on
+    resume (worker_resume_input), an empty list on a fresh run.
+    """
+    if not inputs:
+        return
+    for message in inputs.get('messages') or []:
+        calls = getattr(message, 'tool_calls', None)
+        if isinstance(message, dict):
+            calls = message.get('tool_calls') if message.get('type') == 'ai' else None
+        for call in calls or []:
+            name = call.get('name') if isinstance(call, dict) else getattr(call, 'name', None)
+            if name != 'skill':
+                continue
+            args = call.get('args') if isinstance(call, dict) else getattr(call, 'args', None)
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except json.JSONDecodeError:
+                    args = None
+            if isinstance(args, dict) and args.get('name'):
+                yield args['name']
+
+
 class _CheckpointModel(BaseChatModel):
     @property
     def _llm_type(self):
@@ -137,30 +166,41 @@ class RuntimeAgent:
             raise ValueError('agent is disabled')
         return cfg
 
-    async def _graph(self, cfg, stack):
+    async def _graph(self, cfg, stack, inputs=None):
         profile = cfg['profile'] or self.profile_override
         model = get_profile_model(profile) if profile else self.model
         if model is None:
             raise self.model_error or ValueError('no model configured')
         selected = [t for t in self.candidates if t.name in cfg['tools'] and t.name != 'skill']
-        deferred_tools = []
+        available_tools = []
         gate = DeferredGate([])
         if cfg['role'] not in ('reporter','goals','mainagent'):
             from .mcp_runtime import attach
-            if 'skill' in cfg['tools']:
-                wanted = set(cfg['skills'])
+            from .execution import actions_allowed
+            wanted = set(cfg['skills']) if 'skill' in cfg['tools'] else set()
+            if wanted:
                 gate = DeferredGate(list(gated_server_keys(
                     cfg['mcp'], wanted, skillkit.get_registry(CONFIG.skills_dir))))
-                selected += tools.make_skill_tools(self.store, self.key, cfg['skills'], unlock=gate.unlock)
-            from .execution import actions_allowed
+            gated_tools = []
             if actions_allowed():
                 direct = [m for m in cfg['mcp'] if m['key'] not in gate.locked]
                 gated = [m for m in cfg['mcp'] if m['key'] in gate.locked]
-                selected += await attach(stack, direct, browser=self._browser,
-                                         workdir=(self.browser_context or {}).get('workdir'))
-                deferred_tools = await attach(stack, gated, gate=gate, browser=self._browser,
-                                              workdir=(self.browser_context or {}).get('workdir'))
-                selected += deferred_tools
+                workdir = (self.browser_context or {}).get('workdir')
+                available_tools = await attach(stack, direct, gate=gate, browser=self._browser, workdir=workdir)
+                gated_tools = await attach(stack, gated, gate=gate, browser=self._browser, workdir=workdir)
+                selected += available_tools + gated_tools
+            if 'skill' in cfg['tools']:
+                def unlock_and_reveal(server_keys):
+                    gate.unlock(server_keys)
+                    return [t.name for t in gated_tools
+                            if any(t.name.startswith(f'mcp__{key}__') for key in server_keys)]
+                selected += tools.make_skill_tools(self.store, self.key, cfg['skills'], unlock=unlock_and_reveal)
+                skills_by_name = {s.name: s for s in skillkit.get_registry(CONFIG.skills_dir)
+                                  if s.name in cfg['skills']}
+                for loaded in _history_skill_calls(inputs):
+                    s = skills_by_name.get(loaded)
+                    if s and s.mcps:
+                        unlock_and_reveal(s.mcps)
         if len({t.name for t in selected}) != len(selected):
             raise ValueError('duplicate tool names after runtime assembly')
         body = cfg['prompt']
@@ -184,12 +224,13 @@ class RuntimeAgent:
                        'run_command for playwright-cli; load the playwright-cli skill and its references when assigned. MCP and CLI have separate '
                        'cookies/DOM refs: keep one interface for an authentication flow or explicitly transfer '
                        'storage state. After Resume, navigate again and obtain fresh snapshot refs.')
-        if deferred_tools:
+        if available_tools:
             system += ('\n<available-deferred-tools>\n'
-                       + ''.join(f'- {t.name}\n' for t in deferred_tools)
+                       + ''.join(f'- {t.name}\n' for t in available_tools)
                        + '</available-deferred-tools>\n'
-                       'These tools are locked until you load the skill that provides them '
-                       'with skill(name="<skill>").')
+                       'These MCP tools are available now. Call them with a single "payload" '
+                       'argument: a JSON string of their named arguments, e.g. {"url": "..."}. '
+                       'Each tool\'s description lists its arguments. Prefer core tools when they suffice.')
         if 'skill' in cfg['tools']:
             assigned = [s for s in skillkit.get_registry(CONFIG.skills_dir) if s.name in cfg['skills']]
             if assigned:
@@ -202,9 +243,11 @@ class RuntimeAgent:
         node = ToolNode(hardened, awrap_tool_call=intercept_tool_calls(self.store, self.key))
 
         async def resolve_model(state, runtime):
-            # Bind only the tools whose MCP server is currently unlocked. Locked
-            # tools stay executable in the ToolNode (the gate rejects calls) but
-            # their schemas cost no context until the providing skill is loaded.
+            # Bind every tool except the locked servers' MCP tools: those stay
+            # unbound (names hidden) until the providing skill is loaded, at
+            # which point their payload placeholders are bound. All bound MCP
+            # tools carry only the tiny payload schema — real schemas never
+            # enter the prompt (Weaver-style names-only).
             bound = [t for t in hardened if t.name not in locked_mcp_names(hardened, gate.locked)]
             return model.bind_tools(bound)
 
@@ -219,7 +262,7 @@ class RuntimeAgent:
                 self._browser.begin()
                 stack.push_async_callback(self._browser.close)
             async with asyncio.timeout(cfg['run_seconds'] or None):
-                graph = await self._graph(cfg, stack)
+                graph = await self._graph(cfg, stack, inputs)
                 config = dict(config or {})
                 config['recursion_limit'] = recursion_limit(config.get('recursion_limit', 0), cfg['max_turns'])
                 return await graph.ainvoke(inputs, config=config, **kwargs)

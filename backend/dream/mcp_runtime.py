@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager, AsyncExitStack
 from datetime import timedelta
 
 from langchain_core.tools import StructuredTool
+from pydantic import BaseModel, Field
 
 # Parity with Weaver's MCP capture: oversized tool output is capped, with the full
 # payload spilled to disk when a workdir is available for the read_file pointer.
@@ -91,9 +92,10 @@ async def discover(server):
 class DeferredGate:
     """MCP servers locked until the agent loads the providing skill (Weaver-style defer).
 
-    Locked tools are attached with their real schemas but reject calls until
-    unlock() marks their server; the skill meta-tool calls unlock() when the
-    agent loads a skill whose frontmatter declares these servers.
+    Every MCP tool is attached with a single-argument payload placeholder — real
+    schemas never enter the prompt. Locked servers' tools stay unbound (hidden)
+    and reject calls until unlock() marks their server; the skill meta-tool calls
+    unlock() when the agent loads a skill whose frontmatter declares these servers.
     """
 
     def __init__(self, server_keys):
@@ -101,6 +103,45 @@ class DeferredGate:
 
     def unlock(self, server_keys):
         self.locked.difference_update(server_keys)
+
+
+def _arg_docs(schema, cap: int = 1800) -> str:
+    """Compact argument documentation derived from an MCP tool's input schema.
+
+    Weaver hides MCP schemas entirely, so the tool description carries this
+    doc; the providing skill remains the authoritative, detailed reference.
+    """
+    if not isinstance(schema, dict):
+        return ''
+    lines = []
+    for name, spec in (schema.get('properties') or {}).items():
+        if not isinstance(spec, dict):
+            continue
+        typ = spec.get('type', 'any')
+        if isinstance(typ, list):
+            typ = '/'.join(str(t) for t in typ)
+        req = 'required' if name in (schema.get('required') or []) else 'optional'
+        desc = str(spec.get('description') or '').strip().replace('\n', ' ')
+        if len(desc) > 300:
+            desc = desc[:300] + '…'
+        line = f'- {name} ({typ}, {req})'
+        default = spec.get('default')
+        if default is not None:
+            line += f' [default: {default}]'
+        if desc:
+            line += f': {desc}'
+        lines.append(line)
+    text = '\n'.join(lines)
+    if len(text) > cap:
+        text = text[:cap] + '\n…(argument list truncated; load the providing skill for full details)'
+    return text
+
+
+class _PayloadInput(BaseModel):
+    """Arguments for an MCP tool, delivered as one JSON string."""
+
+    payload: str = Field(description='JSON string containing all of this tool\'s arguments, '
+                                     'e.g. "{\\"url\\": \\"https://example.com\\"}".')
 
 
 async def attach(stack, servers, *, browser=None, workdir=None, gate=None):
@@ -126,12 +167,21 @@ async def attach(stack, servers, *, browser=None, workdir=None, gate=None):
             stack.push_async_callback(save)
         for definition in definitions:
             name = runtime_tool_name(server['key'], definition.name)
+            docs = _arg_docs(definition.inputSchema)
             def factory(bound_client, tool_name, timeout, owner=owned_browser, flag=used,
-                        gate=gate, server_key=server['key']):
-                async def call(**arguments):
+                        gate=gate, server_key=server['key'], docs=docs):
+                async def call(payload: str = ''):
                     if gate and server_key in gate.locked:
                         return ("Error: this tool is locked — load the skill that provides it "
                                 "first by calling the skill tool with its name.")
+                    try:
+                        arguments = json.loads(payload)
+                    except (TypeError, json.JSONDecodeError) as error:
+                        return (f"Error: payload must be a JSON string of named arguments, "
+                                f"got {payload!r} ({error}). Expected arguments:\n{docs or '(none)'}")
+                    if not isinstance(arguments, dict):
+                        return (f"Error: payload must be a JSON object of named arguments, got "
+                                f"{type(arguments).__name__}. Expected arguments:\n{docs or '(none)'}")
                     if owner:
                         await owner.guard(tool_name, arguments)
                         if tool_name == 'browser_close':
@@ -149,6 +199,10 @@ async def attach(stack, servers, *, browser=None, workdir=None, gate=None):
                         return data if len(text) <= _MAX_RESULT else _capped(
                             text, workdir, f"mcp-{tool_name[:24]}")
                 return call
-            result.append(StructuredTool(name=name, description=definition.description or definition.name,
-                args_schema=definition.inputSchema, coroutine=factory(client, definition.name, server['timeout_seconds'])))
+            description = (definition.description or definition.name).strip()
+            if docs:
+                description += ('\n\nCall with a single "payload" argument: a JSON string of this '
+                                'tool\'s named arguments. Expected arguments:\n' + docs)
+            result.append(StructuredTool(name=name, description=description,
+                args_schema=_PayloadInput, coroutine=factory(client, definition.name, server['timeout_seconds'])))
     return result

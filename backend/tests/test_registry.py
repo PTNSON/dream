@@ -409,7 +409,7 @@ class RegistryPostgresTests(unittest.IsolatedAsyncioTestCase):
         await self.reg.mcp(data)
         await self.reg.bindings('specialist',BindingsInput(mcp=['fixture']))
         c = await create_conversation(self.pool,'specialist','MCP chat')
-        model = ScriptedChatModel(responses=[AIMessage(content='',tool_calls=[{'name':'mcp__fixture__echo','args':{'text':'MCP worked'},'id':'mcp'}]),AIMessage(content='Done.')])
+        model = ScriptedChatModel(responses=[AIMessage(content='',tool_calls=[{'name':'mcp__fixture__echo','args':{'payload':'{"text": "MCP worked"}'},'id':'mcp'}]),AIMessage(content='Done.')])
         with patch('dream.conversations.get_model',return_value=model): await run_conversation(self.pool,c['id'],'Use echo')
         self.assertIn('mcp__fixture__echo',model.bound_tools)
         self.assertIn('MCP worked',str(model.seen_messages))
@@ -459,10 +459,10 @@ class MCPTransportTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual({t['name'] for t in definitions},{'echo','environment','slow'})
             async with AsyncExitStack() as stack:
                 ts = {t.name:t for t in await attach(stack,[server])}
-                result = await ts['mcp__fixture__environment'].ainvoke({})
+                result = await ts['mcp__fixture__environment'].ainvoke({'payload': '{}'})
                 self.assertIn('explicit-fixture-value',str(result))
                 with self.assertRaises(TimeoutError):
-                    async with asyncio.timeout(0.1): await ts['mcp__fixture__slow'].ainvoke({'seconds':30})
+                    async with asyncio.timeout(0.1): await ts['mcp__fixture__slow'].ainvoke({'payload': '{"seconds": 30}'})
 
     async def test_streamable_http_and_sse_use_actual_local_sdk_servers(self):
         for transport in ('streamable-http','sse'):
@@ -479,7 +479,7 @@ class MCPTransportTests(unittest.IsolatedAsyncioTestCase):
                 server = MCPInput(key='local',name='Local',transport='http' if transport=='streamable-http' else 'sse',url=f"http://127.0.0.1:{port}/{'mcp' if transport=='streamable-http' else 'sse'}").model_dump()
                 async with AsyncExitStack() as stack:
                     ts = {t.name:t for t in await attach(stack,[server])}
-                    result = await ts['mcp__local__echo'].ainvoke({'text':'local transport'})
+                    result = await ts['mcp__local__echo'].ainvoke({'payload': '{"text": "local transport"}'})
                     self.assertIn('local transport',str(result))
             finally:
                 process.terminate()

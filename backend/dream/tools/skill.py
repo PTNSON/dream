@@ -45,8 +45,11 @@ def make_skill_tools(store, agent_key: str, skill_names: list[str], unlock=None)
             except Exception:  # noqa: BLE001 — usage logging is best-effort
                 pass
         unlocked = s.mcps if (s.mcps and unlock) else ()
+        revealed = []
         if unlocked:
-            unlock(unlocked)
+            result = unlock(unlocked)
+            if isinstance(result, (list, tuple)):
+                revealed = result
         return {
             "name": s.name,
             "directory": s.directory,
@@ -55,7 +58,9 @@ def make_skill_tools(store, agent_key: str, skill_names: list[str], unlock=None)
             "note": (f"Run bundled scripts with run_command, e.g. "
                      f'python "{s.directory}/scripts/<script>.py" --help. '
                      'Read supporting documents with skill(name, reference="references/<file>.md").'
-                     + (f" Unlocked MCP servers: {', '.join(unlocked)}." if unlocked else "")),
+                     + (f" Unlocked MCP tools: {', '.join(revealed)}. Call them with a single "
+                        f'"payload" argument — a JSON string of their named arguments; this skill '
+                        f'body and each tool\'s description document the arguments.' if revealed else "")),
         }
 
     return [

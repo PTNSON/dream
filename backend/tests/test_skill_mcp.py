@@ -65,6 +65,31 @@ class LockedMcpNamesTests(unittest.TestCase):
         self.assertEqual(agent_runtime.locked_mcp_names(tools, {'scan'}), set())
 
 
+class HistorySkillCallsTests(unittest.TestCase):
+    def test_replays_skill_calls_from_resume_input(self):
+        history = [
+            {'type': 'human', 'content': 'hi'},
+            {'type': 'ai', 'tool_calls': [
+                {'name': 'skill', 'args': {'name': 'web-recon'}, 'id': '1', 'type': 'tool_call'},
+                {'name': 'Bash', 'args': {'command': 'ls'}, 'id': '2', 'type': 'tool_call'}]},
+            {'type': 'ai', 'tool_calls': [
+                {'name': 'skill', 'args': {'name': 'web-scan'}, 'id': '3', 'type': 'tool_call'}]},
+        ]
+        self.assertEqual(list(agent_runtime._history_skill_calls({'messages': history})),
+                         ['web-recon', 'web-scan'])
+
+    def test_ignores_non_skill_calls_and_missing_args(self):
+        history = [{'type': 'ai', 'tool_calls': [
+            {'name': 'skill', 'args': {}, 'id': '1', 'type': 'tool_call'},
+            {'name': 'skill', 'args': {'name': ''}, 'id': '2', 'type': 'tool_call'},
+            {'name': 'skill', 'args': {'name': 'x'}, 'id': '3', 'type': 'tool_call'}]}]
+        self.assertEqual(list(agent_runtime._history_skill_calls({'messages': history})), ['x'])
+
+    def test_no_inputs(self):
+        self.assertEqual(list(agent_runtime._history_skill_calls(None)), [])
+        self.assertEqual(list(agent_runtime._history_skill_calls({})), [])
+
+
 class RecordingModel(BaseChatModel):
     """Records the tool names bound on each resolution."""
     bound: list = []
