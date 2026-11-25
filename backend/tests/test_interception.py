@@ -180,7 +180,7 @@ class InterceptionTests(unittest.IsolatedAsyncioTestCase):
         base = '/api/intercept'
         scope = await self.client.get(base + '/scope')
         self.assertIsNone(scope.json()['tools'])
-        self.assertIn('http_request', scope.json()['available'])
+        self.assertIn('WebFetch', scope.json()['available'])
         response = await self.client.put(base + '/scope', json={'tools': []})
         self.assertEqual(response.json()['tools'], [])
         await self.invoke('excluded')

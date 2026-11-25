@@ -118,7 +118,7 @@ class TaskChatSourceTests(unittest.IsolatedAsyncioTestCase):
             by_name={t.name:t for t in tools}
             self.assertIn('list_source_results',by_name)
             self.assertEqual(len((await by_name['list_source_results'].ainvoke({'query':'page marker'}))['nodes']),5)
-        self.assertNotIn('run_command',{t.name for t in make_mainagent_tools(store)})
+        self.assertNotIn('Bash',{t.name for t in make_mainagent_tools(store)})
 
     async def test_mainagent_persists_tools_and_resumes_only_its_conversation(self):
         await self.registry();tid=await self.task();chat=TaskChat(self.pool)

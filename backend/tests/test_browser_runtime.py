@@ -247,7 +247,7 @@ os._exit(0)
         folder = str(Path(self.temp.name)/'paused-worker')
         waiting = asyncio.Event()
         calls = [('mcp__browser__browser_navigate', {'url':self.url + '/login'}),
-                 ('run_command', {'command':'playwright-cli open ' + self.url + '/login'})]
+                 ('Bash', {'command':'playwright-cli open ' + self.url + '/login'})]
         model = HoldingBrowserModel(waiting=waiting, responses=[AIMessage(content='', tool_calls=[{'name':name,'args':args,'id':str(i)}]) for i,(name,args) in enumerate(calls)])
         config = {'configurable':{'thread_id':'paused-browser-fixture'}}
         with patch('dream.agents.worker.get_model', return_value=model):
@@ -265,8 +265,8 @@ os._exit(0)
         self.assertTrue(any(isinstance(m, ToolMessage) for m in snapshot.values['messages']))
         resume_calls = [('mcp__browser__browser_navigate', {'url':self.url}),
                         ('mcp__browser__browser_evaluate', {'function':"() => localStorage.getItem('account')"}),
-                        ('run_command', {'command':'playwright-cli open ' + self.url}),
-                        ('run_command', {'command':"playwright-cli eval \"() => localStorage.getItem('account')\""})]
+                        ('Bash', {'command':'playwright-cli open ' + self.url}),
+                        ('Bash', {'command':"playwright-cli eval \"() => localStorage.getItem('account')\""})]
         resumed = ScriptedChatModel(responses=[AIMessage(content='', tool_calls=[{'name':name,'args':args,'id':'resume'+str(i)}]) for i,(name,args) in enumerate(resume_calls)] + [AIMessage(content='Resumed.')])
         with patch('dream.agents.worker.get_model', return_value=resumed):
             worker2 = build_worker_agent(self.store, iid, 'worker', [], folder, 'Local fixture')

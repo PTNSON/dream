@@ -25,6 +25,62 @@ from ._spill import spill
 
 _SLEEP_CAP = 30.0
 
+RUN_COMMAND_DESC = ("Run a shell command in the working dir (authorized targets only; "
+                    "guard-gated, with a timeout).")
+
+# Shell-hint catalog: non-callable declarations of the CLI tools installed in the backend
+# image. Seeded into registry_custom_tools as kind="shell" (DB-editable, bound per agent) and
+# appended to run_command's description at assembly — the Weaver kind="shell" model. The
+# flags/paths themselves live in the matching skill, not here.
+_HINT_PREAMBLE = (
+    "These CLI tools are installed and run directly via the Bash tool (one command per "
+    "call). The lines below say WHAT each tool is for. For common tools (nmap, sqlmap, "
+    "ffuf, nuclei, httpx, katana, nikto, dalfox, curl) run them directly with standard "
+    "flags you already know. Load the skill named on a tool's line with skill(name) when "
+    "you need this environment's wordlist paths, scoping/anti-loop discipline, or how to "
+    "record results — and for the less common tools, whose flags are easy to get wrong.")
+_HINT_CLOSER = ("Run a tool you know directly; reach for its skill only when you need this "
+                "environment's paths, scoping discipline, or recording steps.")
+
+# (key, description) in display order. Each line names the skill that carries its flags.
+SEED_SHELL_HINTS: list[tuple[str, str]] = [
+    ("httpx-toolkit", "reachability + tech/status fingerprint, run first (skill: web-recon)"),
+    ("whatweb", "CMS/framework/library + version fingerprint (skill: web-recon)"),
+    ("wafw00f", "WAF detection (skill: web-recon)"),
+    ("testssl.sh", "TLS protocol/cipher/cert audit, HTTPS (skill: web-recon)"),
+    ("corsy", "CORS misconfiguration (skill: web-recon)"),
+    ("katana", "crawl the site for endpoints, parses JS (skill: web-recon)"),
+    ("jsluice", "mine URLs/secrets/paths out of JavaScript (skill: web-recon)"),
+    ("ffuf", "directory/file/parameter brute-force (skill: web-discovery)"),
+    ("arjun", "hidden GET/POST parameter discovery (skill: web-discovery)"),
+    ("kr", "kiterunner API route brute-force (skill: web-discovery)"),
+    ("OpenRedireX", "open-redirect testing (skill: web-discovery)"),
+    ("crlfuzz", "CRLF / header injection (skill: web-discovery)"),
+    ("nomore403", "403/401/40x bypass (skill: web-discovery)"),
+    ("sqlmap", "SQL injection (skill: web-exploit)"),
+    ("dalfox", "XSS payload spray (skill: web-exploit)"),
+    ("xsstrike", "context-aware / WAF-aware XSS (skill: web-exploit)"),
+    ("sstimap", "server-side template injection (skill: web-exploit)"),
+    ("smuggler", "HTTP request smuggling (skill: web-exploit)"),
+    ("nuclei", "template-based vulnerability scan (skill: web-scan)"),
+    ("nikto", "web-server misconfiguration (skill: web-scan)"),
+    ("jwt_tool", "JWT signing/alg attacks (skill: web-scan)"),
+    ("clairvoyance", "recover a GraphQL schema (skill: web-scan)"),
+    ("curl, wget, jq, nmap, rg, whois, nc, dig",
+     "also installed — general HTTP, download, JSON, port scan, grep, whois, netcat, DNS"),
+]
+
+
+def compose_run_command_description(hints) -> str:
+    """run_command's base description plus DB-sourced shell-hint rows.
+
+    hints: ordered list of mappings with 'key' and 'description'. Empty → base only.
+    """
+    if not hints:
+        return RUN_COMMAND_DESC
+    lines = "\n".join(f"- {h['key']}: {h['description']}" for h in hints)
+    return f"{RUN_COMMAND_DESC}\n\n{_HINT_PREAMBLE}\n\n{lines}\n\n{_HINT_CLOSER}"
+
 
 def make_shell_tools(store, intent_id: Optional[int], workdir: str) -> list:
     os.makedirs(workdir, exist_ok=True)
@@ -52,8 +108,6 @@ def make_shell_tools(store, intent_id: Optional[int], workdir: str) -> list:
             return {"error": str(e)}
         full = out.decode("utf-8", errors="replace")
         if store is not None:
-            # Keep the full output (capped) in the activity log for cross-worker reuse;
-            # the model sees a head slice with a read_file pointer for the rest.
             await store.append_activity("worker", "tool_use", f"$ {command}",
                                         full[:50_000], node_id=intent_id)
         return {"exit_code": rc, "timed_out": timed_out, "output": spill(full, workdir, "cmd")}
@@ -68,7 +122,5 @@ def make_shell_tools(store, intent_id: Optional[int], workdir: str) -> list:
     ]
     if CONFIG.command_enabled:
         tools.insert(0, StructuredTool.from_function(
-            coroutine=run_command, name="run_command",
-            description="Run a shell command in the working dir (authorized targets only; "
-                        "guard-gated, with a timeout)."))
+            coroutine=run_command, name="Bash", description=RUN_COMMAND_DESC))
     return tools

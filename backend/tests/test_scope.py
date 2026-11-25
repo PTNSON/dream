@@ -17,7 +17,7 @@ from dream.storage import Store
 from dream.storage.assets import canonical_asset_key
 from dream.storage.db import _SCHEMA, _init_connection
 from dream.storage.migrations import migrate_asset_keys
-from dream.tools.web import _in_scope, make_web_tools
+from dream.tools.web import _in_scope, make_http_caller
 
 
 def policy(kind, value):
@@ -102,8 +102,8 @@ class WebScopeTests(unittest.IsolatedAsyncioTestCase):
         with patch("dream.tools.web.httpx.AsyncClient", side_effect=client), \
                 patch("dream.tools.web.proxy_httpx", return_value=(None, None)), \
                 patch("dream.tools.web.CONFIG", replace(CONFIG, evidence_enabled=True)):
-            tool = next(t for t in make_web_tools(self.store, 10, self.tmp.name) if t.name == "http_request")
-            return await tool.ainvoke({"method": method, "url": url, "headers": headers, "body": body})
+            caller = make_http_caller(self.store, 10, self.tmp.name)
+            return await caller(method=method, url=url, headers=headers, body=body)
 
     async def test_outside_scope_or_empty_scope_never_reaches_transport(self):
         seen = []

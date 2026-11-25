@@ -69,7 +69,7 @@ again.
 
 Work in batches, not one probe per turn — every turn costs an LLM round-trip. When testing a \
 list of payloads, parameters, or endpoints, write ONE script (bash or python) in the working \
-directory that tries them all in a single run_command, saves each raw response to files, and \
+directory that tries them all in a single Bash call, saves each raw response to files, and \
 prints a compact PASS/FAIL summary; then read the summary and grep the saved files for the \
 interesting cases. Pipe large responses through grep/jq/head -c and save full bodies to files \
 instead of letting them flood the conversation. Do not issue one command per payload when a \

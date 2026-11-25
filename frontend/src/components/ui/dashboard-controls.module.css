@@ -26,7 +26,9 @@
 .selectTrigger[data-state="open"] { border-color: #242a30; }
 .button:focus-visible, .selectTrigger:focus-visible, .filterItem:focus-visible { outline: 2px solid #323e49; outline-offset: 3px; }
 .selectContent {
-  z-index: 100;
+  /* Above the Sheet/Dialog panel (z-index 101) and topbar (200) so the dropdown
+     is never hidden behind a drawer it is opened inside. */
+  z-index: 250;
   min-width: var(--radix-select-trigger-width);
   max-width: min(340px, calc(100vw - 24px));
   max-height: min(300px, var(--radix-select-content-available-height));

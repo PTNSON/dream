@@ -53,7 +53,7 @@ class Config:
     # dispatching new intents and drives a final settlement round. Hard outer stop.
     deadline_seconds: float = float(os.environ.get("DREAM_DEADLINE", "0"))
     # Optional per-intent wall-clock budget (0 = unlimited).
-    run_timeout_seconds: float = float(os.environ.get("DREAM_RUN_TIMEOUT", "0"))
+    run_timeout_seconds: float = float(os.environ.get("DREAM_RUN_TIMEOUT", "600"))
     # Step budget for the forced settlement turn.
     settle_turns: int = int(os.environ.get("DREAM_SETTLE_TURNS", "8"))
     # Planner has no independent cutoff by default; a task deadline still bounds it.
@@ -101,7 +101,7 @@ class Config:
     # "allow" (run freely — ONLY in an isolated, authorized lab).
     command_mode: str = os.environ.get("DREAM_CMD_MODE", "approve")
     # Per-command wall-clock timeout (seconds).
-    command_timeout: float = float(os.environ.get("DREAM_CMD_TIMEOUT", "60"))
+    command_timeout: float = float(os.environ.get("DREAM_CMD_TIMEOUT", "300"))
     # Working directory commands/files run in (artifacts confined here).
     command_workdir: str = os.environ.get("DREAM_WORKDIR", "./dream-work")
 

@@ -42,6 +42,8 @@ async def get_scope(request: Request):
         builtins = await con.fetch('SELECT name FROM registry_tools WHERE enabled ORDER BY name')
         servers = await con.fetch('SELECT key,tools FROM registry_mcp WHERE enabled ORDER BY key')
     available = {r['name'] for r in builtins}
+    from dream.agent_runtime import BASE_TOOL_NAMES
+    available.update(BASE_TOOL_NAMES)  # base tools aren't catalog rows but are interceptable at runtime
     for server in servers:
         for tool in server['tools']:
             try:

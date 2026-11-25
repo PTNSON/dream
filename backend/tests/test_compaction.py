@@ -66,7 +66,7 @@ def _build_agent(agent_model):
 class CompactionTokenCountTests(unittest.TestCase):
     def test_counts_tool_call_args_not_just_content(self):
         msg = AIMessage(content="", tool_calls=[
-            {"name": "run_command", "args": {"command": "x" * 4000}, "id": "t1"}])
+            {"name": "Bash", "args": {"command": "x" * 4000}, "id": "t1"}])
         self.assertGreater(_count_tokens([msg]), 1000)  # 4000 chars / 2.5 ≈ 1600
 
     def test_counts_tool_use_content_blocks(self):

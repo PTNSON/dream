@@ -26,9 +26,7 @@ def build_planner_agent(
 ):
     tool_set = (
         tools.make_planner_tools(store, kill_work=kill_work, steer_work=steer_work)
-        + tools.make_fs_tools(workdir, full=True)
-        + tools.make_shell_tools(store, None, workdir)
-        + tools.make_web_tools(store, None, workdir)
+        + tools.default_tools(store, None, workdir, full=True)
         + tools.make_skill_tools(store, "planner", skill_names or [])
     )
     return configured_agent(store, 'planner', system, tool_set, get_model, workdir=workdir,

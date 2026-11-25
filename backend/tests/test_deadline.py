@@ -21,7 +21,7 @@ from dream.scope import ScopePolicy, ScopeRule
 from dream.tools import harden
 from dream.tools.graph import make_worker_graph_tools
 from dream.tools.shell import make_shell_tools
-from dream.tools.web import make_web_tools
+from dream.tools.web import make_web_tools, make_http_caller
 
 
 def fake_store():
@@ -270,8 +270,7 @@ class DeadlineTests(unittest.IsolatedAsyncioTestCase):
         def client(**kwargs):
             return client_type(transport=httpx.MockTransport(handler), **kwargs)
         with execution_scope(control), patch("dream.tools.web.httpx.AsyncClient", side_effect=client):
-            tool = next(t for t in make_web_tools(store, 10, ".") if t.name == "http_request")
-            result = await tool.ainvoke({"method": "GET", "url": "https://example.test/"})
+            result = await make_http_caller(store, 10, ".")(method="GET", url="https://example.test/")
         self.assertIn("budget ended", result["error"])
         self.assertFalse(sent)
 
@@ -285,7 +284,7 @@ class DeadlineTests(unittest.IsolatedAsyncioTestCase):
         with execution_scope(control), patch("dream.tools.shell.get_guard") as guard, \
                 patch("dream.tools.shell.run_shell", new=AsyncMock()) as run:
             guard.return_value.authorize = AsyncMock(side_effect=approve)
-            tool = next(t for t in make_shell_tools(None, None, ".") if t.name == "run_command")
+            tool = next(t for t in make_shell_tools(None, None, ".") if t.name == "Bash")
             result = await tool.ainvoke({"command": "must not run"})
         self.assertIn("budget ended", result["error"])
         run.assert_not_awaited()
@@ -368,8 +367,8 @@ class DeadlineTests(unittest.IsolatedAsyncioTestCase):
 
         engine._domain_factory = lambda *_: [StructuredTool.from_function(
             coroutine=domain_probe, name="domain_probe")]
-        calls = [("http_request", {"method": "GET", "url": "https://example.test/"}),
-                 ("run_command", {"command": "must not run"}), ("domain_probe", {}),
+        calls = [("WebFetch", {"url": "https://example.test/"}),
+                 ("Bash", {"command": "must not run"}), ("domain_probe", {}),
                  ("record_fact", {"summary": "already observed partial result"})]
         model = ContextChatModel(responses=[
             AIMessage(content="", tool_calls=[{"name": name, "args": args, "id": f"stop-{i}"}

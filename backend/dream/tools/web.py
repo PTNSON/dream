@@ -1,10 +1,10 @@
-"""Web tools — web_fetch / http_request (+ optional web_search).
+"""Web tools — WebFetch (+ optional web_search), plus the scope-checked HTTP engine.
 
-http_request is the key recon/probe capability: send an arbitrary request and read the FULL
-response (status + headers + body) — so an agent can fingerprint, enumerate, and manually
-probe (e.g. send `?id=1'` and inspect the error/body). Requests are:
-  - SCOPE-CHECKED: every hop must match the task's typed scope (empty scope refuses);
-  - RECORDED as evidence (anchored to the agent's intent), the proxy stand-in.
+WebFetch performs a scope-checked GET. Arbitrary-method HTTP is intentionally NOT a model tool
+(Weaver parity: no http_request tool) — the agent uses Bash/curl or an operator-defined http
+custom tool, which reuses this module's scope engine via make_http_caller. Every request:
+  - is SCOPE-CHECKED: every hop must match the task's typed scope (empty scope refuses);
+  - is RECORDED as evidence (anchored to the agent's intent), the proxy stand-in.
 
 Authorization: only hit systems you own or are explicitly authorized to test.
 """
@@ -31,74 +31,80 @@ async def _in_scope(store, url: str) -> tuple[bool, str]:
     return False, f"URL '{url}' is outside the registered task scope (or the scope is empty)."
 
 
+async def _scoped_do(store, intent_id: Optional[int], workdir: str, method: str, url: str,
+                     headers: Optional[dict], body: Optional[str], params: Optional[dict]) -> dict:
+    """Scope-checked HTTP engine — every hop/redirect is scope-checked and recorded as evidence.
+    Shared by the WebFetch model tool and by operator-defined http custom tools."""
+    require_actions()
+    ok, why = await _in_scope(store, url)
+    if not ok:
+        return {"blocked": True, "reason": why}
+    # When the recording proxy is on, route through it (it captures the evidence);
+    # otherwise go direct and record at this tool.
+    purl, ca = proxy_httpx()
+    client_kw = {"follow_redirects": False, "timeout": 20, "trust_env": False}
+    if purl:
+        client_kw["proxy"] = purl
+        client_kw["verify"] = ca
+    try:
+        async with httpx.AsyncClient(**client_kw) as client:
+            req = client.build_request(method.upper(), url, headers=headers, content=body, params=params)
+            for hop in range(21):
+                # Check the prepared URL, including each redirect, before any send.
+                ok, why = await _in_scope(store, str(req.url))
+                if not ok:
+                    return {"blocked": True, "reason": why, "url": str(req.url)}
+                if origin(f"{req.url.scheme}://{req.headers['host']}") != origin(str(req.url)):
+                    return {"blocked": True, "reason": "Host header must match the request URL authority."}
+                await verify_owner()
+                require_actions()  # Recheck after scope lookup / client setup.
+                resp = await client.send(req, follow_redirects=False)
+                # Persist EVERY response, including a redirect whose destination is blocked.
+                if CONFIG.evidence_enabled and store is not None and not purl:
+                    await store.record_evidence(
+                        method=req.method, url=str(req.url), status=resp.status_code,
+                        request={"method": req.method, "url": str(req.url), "headers": dict(req.headers),
+                                 "header_pairs": list(req.headers.multi_items()),
+                                 "body": req.content.decode("utf-8", errors="replace")},
+                        response={"status": resp.status_code, "headers": dict(resp.headers),
+                                  "body_representation": "decoded",
+                                  "header_pairs": list(resp.headers.multi_items()),
+                                  "body": resp.text}, node_id=intent_id,
+                        request_body=req.content, response_body=resp.content)
+                if resp.next_request is None:
+                    break
+                req = resp.next_request  # HTTPX preserves redirect method/cookie/auth semantics.
+            else:
+                return {"error": "redirect limit exceeded (20)"}
+    except Exception as e:  # noqa: BLE001
+        if isinstance(e, httpx.ConnectError) and "refused" in str(e).lower() and hasattr(store, "append_activity"):
+            await store.append_activity("web", "target_unreachable", origin(url),
+                                        str(e)[:500], node_id=intent_id)
+        return {"error": str(e)}
+    full = resp.text
+    return {"url": str(resp.url), "status": resp.status_code,
+            "headers": dict(resp.headers), "body": spill(full, workdir, "http")}
+
+
+def make_http_caller(store, intent_id: Optional[int], workdir: str):
+    """Scope-checked arbitrary-method HTTP caller for operator-defined http custom tools.
+    Not a model-facing tool: Weaver exposes no http_request tool — arbitrary HTTP goes through
+    Bash/curl or a custom http tool, both still gated (Guard / this module's scope engine)."""
+    async def caller(method: str, url: str, headers: Optional[dict] = None,
+                     body: Optional[str] = None, params: Optional[dict] = None) -> dict:
+        return await _scoped_do(store, intent_id, workdir, method, url, headers, body, params)
+    return caller
+
+
 def make_web_tools(store, intent_id: Optional[int], workdir: str) -> list:
-    async def _do(method: str, url: str, headers: Optional[dict], body: Optional[str],
-                  params: Optional[dict]) -> dict:
-        require_actions()
-        ok, why = await _in_scope(store, url)
-        if not ok:
-            return {"blocked": True, "reason": why}
-        # When the recording proxy is on, route through it (it captures the evidence);
-        # otherwise go direct and record at this tool.
-        purl, ca = proxy_httpx()
-        client_kw = {"follow_redirects": False, "timeout": 20, "trust_env": False}
-        if purl:
-            client_kw["proxy"] = purl
-            client_kw["verify"] = ca
-        try:
-            async with httpx.AsyncClient(**client_kw) as client:
-                req = client.build_request(method.upper(), url, headers=headers, content=body, params=params)
-                for hop in range(21):
-                    # Check the prepared URL, including each redirect, before any send.
-                    ok, why = await _in_scope(store, str(req.url))
-                    if not ok:
-                        return {"blocked": True, "reason": why, "url": str(req.url)}
-                    if origin(f"{req.url.scheme}://{req.headers['host']}") != origin(str(req.url)):
-                        return {"blocked": True, "reason": "Host header must match the request URL authority."}
-                    await verify_owner()
-                    require_actions()  # Recheck after scope lookup / client setup.
-                    resp = await client.send(req, follow_redirects=False)
-                    # Persist EVERY response, including a redirect whose destination is blocked.
-                    if CONFIG.evidence_enabled and store is not None and not purl:
-                        await store.record_evidence(
-                            method=req.method, url=str(req.url), status=resp.status_code,
-                            request={"method": req.method, "url": str(req.url), "headers": dict(req.headers),
-                                     "header_pairs": list(req.headers.multi_items()),
-                                     "body": req.content.decode("utf-8", errors="replace")},
-                            response={"status": resp.status_code, "headers": dict(resp.headers),
-                                      "body_representation": "decoded",
-                                      "header_pairs": list(resp.headers.multi_items()),
-                                      "body": resp.text}, node_id=intent_id,
-                            request_body=req.content, response_body=resp.content)
-                    if resp.next_request is None:
-                        break
-                    req = resp.next_request  # HTTPX preserves redirect method/cookie/auth semantics.
-                else:
-                    return {"error": "redirect limit exceeded (20)"}
-        except Exception as e:  # noqa: BLE001
-            if isinstance(e, httpx.ConnectError) and "refused" in str(e).lower() and hasattr(store, "append_activity"):
-                await store.append_activity("web", "target_unreachable", origin(url),
-                                            str(e)[:500], node_id=intent_id)
-            return {"error": str(e)}
-        full = resp.text
-        return {"url": str(resp.url), "status": resp.status_code,
-                "headers": dict(resp.headers), "body": spill(full, workdir, "http")}
-
-    async def http_request(method: str, url: str, headers: Optional[dict] = None,
-                           body: Optional[str] = None, params: Optional[dict] = None) -> dict:
-        """Send an HTTP request and return status + headers + body (scope-checked, recorded)."""
-        return await _do(method, url, headers, body, params)
-
     async def web_fetch(url: str) -> dict:
-        """GET a URL and return status + headers + body (convenience over http_request)."""
-        return await _do("GET", url, None, None, None)
+        """GET a URL within the authorized scope and return status + headers + body (recorded)."""
+        return await _scoped_do(store, intent_id, workdir, "GET", url, None, None, None)
 
     tools = [
-        StructuredTool.from_function(coroutine=http_request, name="http_request",
-            description="Send an arbitrary HTTP request (authorized scope only) and read the "
-                        "full response body — for fingerprinting, enumeration, and probing."),
-        StructuredTool.from_function(coroutine=web_fetch, name="web_fetch",
-            description="Fetch a URL (GET) and return its response body and headers."),
+        StructuredTool.from_function(coroutine=web_fetch, name="WebFetch",
+            description="Fetch a URL (GET) within the authorized scope and read its response "
+                        "status, headers and full body — for fingerprinting and page retrieval."),
     ]
 
     if CONFIG.websearch_enabled:

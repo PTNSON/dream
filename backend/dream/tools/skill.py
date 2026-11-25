@@ -52,12 +52,12 @@ def make_skill_tools(store, agent_key: str, skill_names: list[str], unlock=None)
                 revealed = result
         if revealed:
             note = (f'Unlocked MCP tools: {", ".join(revealed)}. USE these tools now — do not '
-                    'reimplement them with run_command. Call them with a single "payload" '
+                    'reimplement them with the Bash tool. Call them with a single "payload" '
                     'argument: a JSON string of their named arguments, e.g. {"url": "..."}. '
                     'This skill body and each tool\'s description document the arguments. '
                     'Read supporting documents with skill(name, reference="references/<file>.md").')
         else:
-            note = (f'Run bundled scripts with run_command, e.g. '
+            note = (f'Run bundled scripts with the Bash tool, e.g. '
                     f'python "{s.directory}/scripts/<script>.py" --help. '
                     'Read supporting documents with skill(name, reference="references/<file>.md").')
         return {

@@ -10,7 +10,7 @@ mcps:
 
 ## Dream runtime
 
-Use this skill for browser interactions through `run_command`. Playwright CLI,
+Use this skill for browser interactions through the `Bash` tool. Playwright CLI,
 Playwright MCP, Chromium and the Playwright test runner are preinstalled in Docker.
 Examples use placeholder
 sites: replace them with the task's authorized target and follow its constraints.

@@ -50,6 +50,14 @@ export type ToolDefinition = {
   enabled: boolean;
 };
 export type Skill = { name: string; description: string };
+export type CustomTool = {
+  key: string;
+  description: string;
+  kind: "shell" | "command" | "script" | "http";
+  exec: Record<string, unknown>;
+  input_schema: Record<string, unknown>;
+  enabled: boolean;
+};
 export type AgentConfig = {
   name: string;
   description: string;
@@ -65,6 +73,7 @@ export type AgentSummary = AgentConfig & {
   builtin: boolean;
   tools: string[];
   skills: string[];
+  custom_tools: string[];
   mcp_keys: string[];
 };
 export type AgentDetail = AgentConfig & {
@@ -73,6 +82,7 @@ export type AgentDetail = AgentConfig & {
   builtin: boolean;
   tools: string[];
   skills: string[];
+  custom_tools: CustomTool[];
   mcp: MCPServer[];
   prompt: string;
   prompt_revision: number;
@@ -96,6 +106,7 @@ export type SystemCatalog = {
   mcp: MCPServer[];
   tools: ToolDefinition[];
   skills: Skill[];
+  custom_tools: CustomTool[];
   runtime: Omit<ModelProfile, "key" | "name" | "enabled"> & {
     browser_enabled: boolean;
     workers: number;

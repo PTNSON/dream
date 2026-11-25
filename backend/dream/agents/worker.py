@@ -6,7 +6,7 @@ is rebuilt each run and never compacted. Only the degradable global overview rid
 message.
 
 Toolset: graph write-back + the "hands"
-(read/write/edit/ls + run_command/sleep + http_request/web_fetch) + domain tools.
+(Read/Write/Edit/LS + Bash/sleep + WebFetch) + domain tools.
 """
 from __future__ import annotations
 
@@ -36,9 +36,7 @@ def build_worker_agent(
     tool_set = (
         tools.make_worker_graph_tools(store, intent_id, worker, on_finding=on_finding,
                                       on_finding_recorded=on_finding_recorded, workdir=workdir)
-        + tools.make_fs_tools(workdir, full=False)
-        + tools.make_shell_tools(store, intent_id, workdir)
-        + tools.make_web_tools(store, intent_id, workdir)
+        + tools.default_tools(store, intent_id, workdir, full=False)
         + tools.make_skill_tools(store, "worker", skill_names or [])
         + domain_tools
     )

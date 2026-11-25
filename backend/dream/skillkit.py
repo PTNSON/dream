@@ -93,7 +93,7 @@ def get_registry(skills_dir: str) -> list[Skill]:
 # Initial defaults only (mirrors ScopeWeaver's builtinSkillVisibility).
 # Registry assignments take effect at invocation time; seeding preserves edits.
 DEFAULT_SKILL_VISIBILITY: dict[str, list[str]] = {
-    "worker": ["api-recon"],
+    "worker": ["api-recon", "web-recon", "web-discovery", "web-scan", "web-exploit"],
 }
 
 

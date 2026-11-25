@@ -1,38 +1,69 @@
 ---
 name: web-scan
-description: Load when you want a broad known-vulnerability pass over a host — template-based scanning, web-server misconfiguration, JWT weaknesses, or recovering a GraphQL schema. Broad but noisy; use alongside the targeted web-exploit tools, not instead of them.
+description: Load for a broad known-vulnerability pass over a fingerprinted host — CVE/template scanning, web-server misconfiguration, JWT weaknesses, or recovering a GraphQL schema. Broad but noisy; run alongside the targeted web-exploit tools and confirm every hit before reporting.
 ---
 
 # Web Scan — broad vulnerability and misconfiguration sweep
 
-Broad coverage: known-CVE templates, server misconfiguration, and two specialised
-checks (JWT, GraphQL). Noisier and less precise than web-exploit — run it to catch
-what the targeted tools do not, and confirm anything it flags before reporting.
+Broad coverage of KNOWN issues: CVE templates, server misconfiguration, and two specialised
+checks (JWT, GraphQL). Noisier and less precise than web-exploit — run it to catch what the
+targeted tools do not, and CONFIRM anything it flags before reporting.
 
-## How to run these tools
+## Boundaries
 
-Each tool is a CLI run with **`run_command`**; output is captured and proxy-recorded
-as evidence. `run_command` times out around 60s (`DREAM_CMD_TIMEOUT`). nuclei and
-nikto can run long — scope nuclei with `-tags`/`-severity`, and run nikto against
-one host at a time.
+| This phase DOES | This phase does NOT |
+|---|---|
+| Template/CVE scan, misconfig sweep, JWT, GraphQL | Hand-craft injection payloads (→ web-exploit) |
+| Produce a worklist of candidates | Treat a raw scanner hit as a confirmed finding |
+
+A nuclei/nikto hit is a CANDIDATE, not a finding. Confirm it (reproduce manually or with
+the matching web-exploit tool) before `report_finding`; otherwise `record_fact`.
 
 ## Don't spin (required)
 
-- Scope nuclei from the start (`-tags` or `-severity`); a full template run will blow
-  the timeout and tell you less than a focused one.
-- `search_worker_traces("nuclei <host>")` before scanning — do not re-scan a host
-  another worker already covered.
-- If a scan times out, narrow it (fewer tags, one host); do not re-run the identical
-  broad command.
+- Scope nuclei from the START (`-tags` or `-severity`). A full template run blows the ~300s
+  command timeout AND tells you less than a focused one. Pick tags from the stack web-recon
+  fingerprinted.
+- `search_worker_traces("nuclei <host>")` before scanning — do not re-scan a host another
+  worker already covered.
+- If a scan times out, narrow it (fewer tags, one host) — do not re-run the identical broad
+  command. Commands die at ~300s, the intent at ~600s.
 
-## Record what you find (required)
+## Tools
 
-- A nuclei/nikto hit is a **candidate**, not a confirmed finding. Where you can,
-  confirm it with the matching web-exploit tool first.
-- Confirmed issue → `report_finding(title, detail, severity, poc, traffic_refs=[...])`,
-  taking severity from the template/output and citing the captured traffic.
-- Low-confidence or informational output → `record_fact(...)` so it is not lost but
-  not over-claimed as a finding.
+### nuclei — template-based vulnerability scan
+```
+nuclei -silent -jsonl -nc -u http://TARGET -severity medium,high,critical -tags sqli,xss,exposure,misconfig -rl 30
+```
+`-jsonl` one JSON object per hit (template-id, severity, matched-at) — easy to record.
+`-tags` scope by class, `-t <dir>` a specific template set, `-severity` filter, `-rl 30`
+rate-limit (be kind to the target), `-H "Cookie: session=..."` authenticated. Always scope;
+never run the full template set under the timeout.
+
+### nikto — web-server misconfiguration
+```
+nikto -nointeractive -h http://TARGET:PORT -Tuning 123b
+```
+Slow and noisy — run only after httpx/katana identified a host worth a deep pass. `-Tuning`
+limits categories (1 interesting files, 2 misconfig, 3 info disclosure, b software ident),
+`-Cgidirs all` to probe CGI dirs. Output is a candidate list, not findings.
+
+### jwt_tool — JWT analysis and attacks
+```
+jwt_tool <JWT_STRING> -M at
+```
+`-M at` all attacks, `-M er` RSA key-confusion, `-M es` signature exploits. Decodes claims
+and tests none/blank-alg, alg confusion (RS256→HS256), known weak keys. `--jwks
+http://host/jwks.json` to supply a key set. A forged-but-accepted token is a high finding —
+put the forged token + the accepting request in the PoC.
+
+### clairvoyance — GraphQL schema recovery
+```
+clairvoyance -o schema.json https://TARGET/graphql
+```
+Recovers the schema by probing field names when introspection is disabled. Use the recovered
+`schema.json` to build queries for web-exploit. Exposed introspection or a recoverable schema
+is a `record_fact`; a sensitive query it enables is a finding.
 
 ## Which tool when
 
@@ -40,43 +71,20 @@ one host at a time.
 |---|---|
 | Broad known-vuln / CVE template scan | `nuclei` |
 | Web-server misconfig, default files, headers | `nikto` |
-| You have a JWT — test for signing/alg weaknesses | `jwt_tool` |
-| GraphQL endpoint with introspection disabled | `clairvoyance` |
+| You have a JWT — test signing/alg weaknesses | `jwt_tool` |
+| GraphQL endpoint, introspection disabled | `clairvoyance` |
 
-## Tools
+## Record what you find (required)
 
-### nuclei — template-based vulnerability scan
-```
-nuclei -silent -jsonl -no-color -u http://TARGET -severity medium,high,critical
-```
-JSONL output: one object per finding (template-id, severity, matched URL). Scope
-with `-tags sqli,xss,exposure` or `-t <template-dir>` to stay inside the timeout.
-`-H "Cookie: session=abc"` for authenticated scans.
+| Outcome | Record with |
+|---|---|
+| Scanner hit, CONFIRMED | `report_finding(title, detail, severity, poc, traffic_refs=[...])` |
+| Scanner hit, unconfirmed / informational | `record_fact(...)` so it is not lost or over-claimed |
 
-### nikto — web-server misconfiguration
-```
-nikto -nointeractive -h http://TARGET:PORT
-```
-Slow and noisy — run after httpx/katana identified a host worth a deep pass.
-`-Tuning 123b` to limit test categories, `-Cgidirs all` to probe CGI dirs.
+Take severity from the template/output; cite the captured traffic as proof.
 
-### jwt_tool — JWT analysis and attacks
-```
-jwt_tool <JWT_STRING> -M at
-```
-`-M at` all attacks, `er` RSA key-confusion, `es` signature exploits. Decodes
-claims and tests none/blank/known keys, alg confusion. `--jwks http://host/jwks.json`
-to supply a key set.
+## Definition of done → hands off
 
-### clairvoyance — GraphQL schema recovery
-```
-clairvoyance https://TARGET/graphql
-```
-Recovers the schema by probing when introspection is disabled. `-o schema.json`
-to save the recovered schema for later query building.
-
-## Done when → hands off to
-
-Scan output is a worklist, not a verdict. Each real hit should either become a
-`report_finding` (once confirmed, with traffic_refs) or be handed to **web-exploit**
-for confirmation. Do not report raw nuclei hits as findings without confirmation.
+Scan output is a worklist, not a verdict. Each real hit either becomes a confirmed
+`report_finding` (with traffic_refs) or is handed to **web-exploit** for confirmation. Never
+report a raw nuclei/nikto hit as a finding without confirming it first.

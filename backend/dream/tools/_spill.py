@@ -8,7 +8,7 @@ from __future__ import annotations
 import os
 import uuid
 
-_HEAD = 4000  # chars shown inline before spilling
+_HEAD = 30000  # chars shown inline before spilling (Weaver SDK default)
 
 
 def spill(text: str, workdir: str, label: str) -> str:
@@ -22,4 +22,4 @@ def spill(text: str, workdir: str, label: str) -> str:
     rel = f"cmd-output/{name}"
     return (text[:_HEAD]
             + f"\n…[truncated; full {len(text)} chars saved to {rel}; "
-              f"use read_file('{rel}') to read more]")
+              f"use Read('{rel}') to read more]")

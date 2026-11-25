@@ -18,14 +18,17 @@ import {
   ToggleRow,
   Notice,
   Button,
+  EditorTabs,
 } from "./system-ui";
+import { CustomToolsPanel } from "./custom-tools-page";
 import { Card } from "../ui/card";
 import styles from "./system.module.css";
 export function ToolsPage() {
   const { data, loading, reload } = useSystem();
   const { stats, reload: reloadStats } = useUsageStats();
   const { tools, agents } = data!;
-  const [query, setQuery] = useState(""),
+  const [tab, setTab] = useState("system"),
+    [query, setQuery] = useState(""),
     [role, setRole] = useState("all"),
     [page, setPage] = useState(0),
     [selected, setSelected] = useState<string | null>(null),
@@ -59,7 +62,7 @@ export function ToolsPage() {
     <>
       <PageHeading
         title="Tool"
-        description="Inspect built-in tools, their parameters and the agent roles allowed to use them."
+        description="Built-in tools and operator-defined custom tools — parameters, agent roles, and per-agent bindings."
       >
         <Refresh
           onClick={() => {
@@ -69,6 +72,16 @@ export function ToolsPage() {
           busy={loading}
         />
       </PageHeading>
+      <EditorTabs
+        value={tab}
+        onChange={setTab}
+        label="Tool catalog"
+        tabs={[
+          {
+            key: "system",
+            label: "Built-in",
+            content: (
+              <>
       <div className={styles.toolbar}>
         <Input
           aria-label="Search tools"
@@ -165,6 +178,16 @@ export function ToolsPage() {
           Try a different name or agent role.
         </Empty>
       )}
+              </>
+            ),
+          },
+          {
+            key: "custom",
+            label: "Custom",
+            content: <CustomToolsPanel />,
+          },
+        ]}
+      />
       <Sheet
         open={!!tool}
         onClose={() => setSelected(null)}

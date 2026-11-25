@@ -51,8 +51,8 @@ class ScriptedModel(BaseChatModel):
         else:
             if any(isinstance(m,HumanMessage) and 'HOLD_FOR_RESTART' in str(m.content) for m in messages):await asyncio.Event().wait()
             observations=await store.retest_observations(session.node_id,session.session_id)
-            if not observations:response=call('http_request',{'method':'GET','url':TARGET+'/baseline'})
-            elif len(observations)==1:response=call('http_request',{'method':'GET','url':TARGET+'/issue'})
+            if not observations:response=call('WebFetch',{'url':TARGET+'/baseline'})
+            elif len(observations)==1:response=call('WebFetch',{'url':TARGET+'/issue'})
             elif not any(isinstance(m,ToolMessage) and m.name=='conclude_retest' for m in messages):
                 response=call('conclude_retest',{'conclusion':'reproducible','detail':'Local fixture issue marker reproduced with a successful control.',
                     'test_event_id':observations[-1]['id'],'control_event_id':observations[0]['id'],'authentication':'not_required',

@@ -61,13 +61,13 @@ def make_fs_tools(base_dir: str, full: bool) -> list:
         return sorted(e.name + ("/" if e.is_dir() else "") for e in p.iterdir())
 
     tools = [
-        StructuredTool.from_function(coroutine=read_file, name="read_file",
+        StructuredTool.from_function(coroutine=read_file, name="Read",
             description="Read a UTF-8 file from the working directory."),
-        StructuredTool.from_function(coroutine=write_file, name="write_file",
+        StructuredTool.from_function(coroutine=write_file, name="Write",
             description="Write (overwrite) a file in the working directory."),
-        StructuredTool.from_function(coroutine=edit_file, name="edit_file",
+        StructuredTool.from_function(coroutine=edit_file, name="Edit",
             description="Replace a unique old string with a new string in a file."),
-        StructuredTool.from_function(coroutine=list_dir, name="list_dir",
+        StructuredTool.from_function(coroutine=list_dir, name="LS",
             description="List entries of a directory in the working directory."),
     ]
 
@@ -94,9 +94,9 @@ def make_fs_tools(base_dir: str, full: bool) -> list:
         return hits
 
     tools += [
-        StructuredTool.from_function(coroutine=glob_search, name="glob_search",
+        StructuredTool.from_function(coroutine=glob_search, name="Glob",
             description="Find files matching a glob pattern under the working directory."),
-        StructuredTool.from_function(coroutine=grep_search, name="grep_search",
+        StructuredTool.from_function(coroutine=grep_search, name="Grep",
             description="Regex-search file contents under the working directory."),
     ]
     return tools

@@ -3,21 +3,24 @@ import { backendToken, parseTaskJSON } from "./task-proxy";
 
 const headers = { "Cache-Control": "no-store" };
 const key = "[a-z][a-z0-9_-]{0,63}";
+// Custom-tool keys are looser than agent keys: shell hints are display labels (dots, mixed
+// case, up to 120 chars). Used only where a tool key sits in the URL path (delete).
+const toolKey = "[A-Za-z][A-Za-z0-9_.-]{0,119}";
 const id = "[1-9][0-9]{0,18}";
 const maxSkillArchive = 10 * 1024 * 1024;
 const routes: Record<string, RegExp> = {
   GET: new RegExp(
-    `^(?:traffic(?:/hosts|/export)?|catalog|stats|agents(?:/${key}(?:/prompts|/triggers)?)?|profiles|mcp|tools|skills(?:/${key}(?:/file|/usage)?)?|assets(?:/graph|/list|/${id}(?:/neighbors|/tasks)?)?|companies|findings(?:/(?:meta|groups|asset-tree|export|${id}))?|events/(?:history|cursor)|intercept/(?:scope|rules|approvals(?:/(?:history|pending|${id}))?)|asset-blocks|notifications/(?:settings|deliveries))$`,
+    `^(?:traffic(?:/hosts|/export)?|catalog|stats|agents(?:/${key}(?:/prompts|/triggers)?)?|profiles|mcp|tools|custom-tools|skills(?:/${key}(?:/file|/usage)?)?|assets(?:/graph|/list|/${id}(?:/neighbors|/tasks)?)?|companies|findings(?:/(?:meta|groups|asset-tree|export|${id}))?|events/(?:history|cursor)|intercept/(?:scope|rules|approvals(?:/(?:history|pending|${id}))?)|asset-blocks|notifications/(?:settings|deliveries))$`,
   ),
   POST: new RegExp(
     `^(?:agents|agents/${key}/prompt/reset|agents/${key}/triggers|mcp/${key}/discover|skills(?:/upload|/${key}/(?:file|directory))?|asset-blocks|companies(?:/${id}/scope)?|intercept/(?:rules|approvals/${id}/decide))$`,
   ),
   PUT: new RegExp(
-    `^(?:profiles|mcp|agents/${key}/(?:config|prompt|bindings|triggers/${id})|skills/${key}/(?:file|meta|visibility)|intercept/(?:scope|rules/${id})|asset-blocks/${id}|companies/${id}|assets/${id}/company|notifications/settings)$`,
+    `^(?:profiles|mcp|custom-tools|agents/${key}/(?:config|prompt|bindings|custom-tools|triggers/${id})|skills/${key}/(?:file|meta|visibility)|intercept/(?:scope|rules/${id})|asset-blocks/${id}|companies/${id}|assets/${id}/company|notifications/settings)$`,
   ),
   PATCH: new RegExp(`^(?:tools/[A-Za-z][A-Za-z0-9_-]{0,199}|intercept/rules/${id}|asset-blocks/${id})$`),
   DELETE: new RegExp(
-    `^(?:traffic/hosts|(?:agents|profiles|mcp)/${key}|skills/${key}(?:/file)?|agents/${key}/triggers/${id}|intercept/rules/${id}|asset-blocks/${id}|companies/${id}(?:/scope/${id})?)$`,
+    `^(?:traffic/hosts|(?:agents|profiles|mcp)/${key}|custom-tools/${toolKey}|skills/${key}(?:/file)?|agents/${key}/triggers/${id}|intercept/rules/${id}|asset-blocks/${id}|companies/${id}(?:/scope/${id})?)$`,
   ),
 };
 

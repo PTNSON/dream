@@ -515,6 +515,9 @@
   gap: 10px;
   max-height: 160px;
   overflow: auto;
+  /* Clip scrollable overflow here: without containment the clipped checkbox list
+     inflates the sheet dialog's scrollHeight, leaving a blank tail below the footer. */
+  contain: paint;
   padding: 12px;
   border: 1px solid #dfe3e7;
   border-radius: 6px;

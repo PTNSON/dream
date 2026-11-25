@@ -521,6 +521,43 @@ CREATE TABLE IF NOT EXISTS registry_agent_skills (
     agent_key TEXT REFERENCES registry_agents(key) ON DELETE CASCADE,
     skill_name TEXT NOT NULL, PRIMARY KEY(agent_key,skill_name)
 );
+-- CUSTOM TOOLS — operator-defined tools in ONE table (Weaver parity: a single `tools`
+-- concept with a `kind`). kind='shell' is a non-callable CLI hint appended to run_command's
+-- description at assembly (flags/paths live in the matching skill); command/script/http are
+-- callable, authored in the System UI and bound per agent, each run through an existing safety
+-- gate (Guard for command/script, scope-checked http_request for http). Never model-authored.
+CREATE TABLE IF NOT EXISTS registry_custom_tools (
+    key TEXT PRIMARY KEY, description TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('shell','command','script','http')),
+    exec JSONB NOT NULL DEFAULT '{}', input_schema JSONB NOT NULL DEFAULT '{}',
+    enabled BOOLEAN NOT NULL DEFAULT true
+);
+CREATE TABLE IF NOT EXISTS registry_agent_custom_tools (
+    agent_key TEXT REFERENCES registry_agents(key) ON DELETE CASCADE,
+    tool_key TEXT REFERENCES registry_custom_tools(key) ON DELETE CASCADE,
+    PRIMARY KEY(agent_key,tool_key)
+);
+-- Installs created before shell + custom tools were unified had a kind check without 'shell';
+-- widen it in place (CREATE TABLE IF NOT EXISTS won't touch an existing table's constraint).
+ALTER TABLE registry_custom_tools DROP CONSTRAINT IF EXISTS registry_custom_tools_kind_check;
+ALTER TABLE registry_custom_tools ADD CONSTRAINT registry_custom_tools_kind_check
+    CHECK (kind IN ('shell','command','script','http'));
+-- Fold the old separate shell-hint tables into registry_custom_tools (kind='shell'), carry
+-- their per-agent bindings over, then drop them. Idempotent: gone after the first startup.
+DO $$
+BEGIN
+    IF to_regclass('public.registry_shell_hints') IS NOT NULL THEN
+        INSERT INTO registry_custom_tools(key,description,kind,exec,input_schema,enabled)
+            SELECT key,description,'shell','{}'::jsonb,'{}'::jsonb,enabled
+            FROM registry_shell_hints ON CONFLICT (key) DO NOTHING;
+        IF to_regclass('public.registry_agent_shell_hints') IS NOT NULL THEN
+            INSERT INTO registry_agent_custom_tools(agent_key,tool_key)
+                SELECT agent_key,hint_key FROM registry_agent_shell_hints ON CONFLICT DO NOTHING;
+            DROP TABLE registry_agent_shell_hints;
+        END IF;
+        DROP TABLE registry_shell_hints;
+    END IF;
+END $$;
 CREATE TABLE IF NOT EXISTS registry_mcp (
     key TEXT PRIMARY KEY, name TEXT NOT NULL,
     transport TEXT NOT NULL CHECK (transport IN ('stdio','http','sse')),

@@ -594,7 +594,7 @@ function BindingEditor({
           <div style={{ marginBottom: 16 }}>
             <Notice>
               Assigning a skill also grants the skill reader. Running its
-              scripts still requires the run_command tool.
+              scripts still requires the Bash tool.
             </Notice>
           </div>
         )}

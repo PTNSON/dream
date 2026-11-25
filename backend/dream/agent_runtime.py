@@ -20,6 +20,20 @@ from .interception import intercept_tool_calls
 from .mcp_runtime import DeferredGate
 
 
+# Capability/base tools — Dream's analogue of Weaver's SDK DefaultTools. Produced by
+# make_shell_tools / make_web_tools / make_fs_tools and attached per role by candidate_tools.
+# They are ALWAYS available to a role that has them (never filtered by a tools-table binding),
+# so they are NOT seeded into registry_tools and never appear in the System tools catalog —
+# the catalog holds only domain/orchestration tools. Mirrors Weaver assembly.go (a tool with
+# no DB row passes through untouched) and toolcatalog.go (DefaultTools excluded from the seed).
+BASE_TOOL_NAMES = frozenset({
+    'Bash', 'sleep',                                   # make_shell_tools
+    'WebFetch', 'web_search',                          # make_web_tools (no http_request — Weaver parity)
+    'Read', 'Write', 'Edit', 'LS',                     # make_fs_tools
+    'Glob', 'Grep',                                    # make_fs_tools (full)
+})
+
+
 def candidate_tools(store, role, workdir, finding_id=None):
     if role == 'mainagent':
         from .tools.mainagent import make_mainagent_tools
@@ -28,8 +42,7 @@ def candidate_tools(store, role, workdir, finding_id=None):
         return tools.make_goals_tools(store)
     if role == 'reporter':
         return tools.make_reporter_tools(store, finding_id)
-    common = (tools.make_fs_tools(workdir, full=role in ('planner','custom'))
-              + tools.make_shell_tools(store, None, workdir) + tools.make_web_tools(store, None, workdir))
+    common = tools.default_tools(store, None, workdir, full=role in ('planner', 'custom'))
     if role == 'worker':
         return common + tools.make_worker_graph_tools(store, 0, 'catalogue', workdir=workdir)
     if role == 'retester':
@@ -43,6 +56,9 @@ def candidate_tools(store, role, workdir, finding_id=None):
 
 
 async def register_tools(pool, role, candidates, *, refresh=False):
+    # Base/capability tools are not catalog rows — skip them so they are never seeded into
+    # registry_tools or bound in registry_agent_tools (they are injected directly at assembly).
+    candidates = [t for t in candidates if t.name not in BASE_TOOL_NAMES]
     async with pool.acquire() as con:
         async with con.transaction():
             existing = {r['name']: r['roles'] for r in await con.fetch(
@@ -70,6 +86,11 @@ async def register_tools(pool, role, candidates, *, refresh=False):
 async def seed_catalog(pool):
     store = Store(pool, 0)
     directory = os.path.join(CONFIG.command_workdir, 'registry-catalogue')
+    # Migration: installs seeded before capability tools became base tools still have their
+    # rows in registry_tools. Drop them (FK cascades the per-agent bindings); register_tools no
+    # longer seeds them, so they stay out. Idempotent — a no-op once they are gone.
+    async with pool.acquire() as con:
+        await con.execute('DELETE FROM registry_tools WHERE name = ANY($1::text[])', list(BASE_TOOL_NAMES))
     for role in (*BUILTINS, 'custom'):
         await register_tools(pool, role, candidate_tools(store, role, directory, 0)
                              + (tools.make_skill_tools(store, role, skillkit.visible_for(role)) if role != 'mainagent' else []), refresh=True)
@@ -171,7 +192,23 @@ class RuntimeAgent:
         model = get_profile_model(profile) if profile else self.model
         if model is None:
             raise self.model_error or ValueError('no model configured')
-        selected = [t for t in self.candidates if t.name in cfg['tools'] and t.name != 'skill']
+        # Base tools pass through regardless of binding (Weaver: no DB row → always available);
+        # domain tools survive only if bound to this agent. skill is wired separately.
+        selected = [t for t in self.candidates
+                    if (t.name in BASE_TOOL_NAMES or t.name in cfg['tools']) and t.name != 'skill']
+        # Custom tools live in one table (Weaver parity). kind='shell' rows are non-callable CLI
+        # hints appended to run_command's description (copy the tool so the shared candidate keeps
+        # its base text); command/script/http are callable and self-gate via Guard/scope.
+        custom = cfg.get('custom_tools') or []
+        shell_hints = [r for r in custom if r.get('kind') == 'shell']
+        if shell_hints:
+            from .tools.shell import compose_run_command_description
+            desc = compose_run_command_description(shell_hints)
+            selected = [t.model_copy(update={'description': desc}) if t.name == 'Bash' else t
+                        for t in selected]
+        # make_custom_tools skips kind='shell'; binding is restricted to probe-capable roles.
+        if custom and self.workdir:
+            selected += tools.make_custom_tools(self.store, None, self.workdir, custom)
         available_tools = []
         gate = DeferredGate([])
         if cfg['role'] not in ('reporter','goals','mainagent'):
@@ -223,7 +260,7 @@ class RuntimeAgent:
         if self._browser:
             system += ('\nBrowser runtime: Playwright MCP and playwright-cli are installed. Browser profiles, '
                        'CLI sessions and artifacts belong to this intent. Use assigned browser MCP tools or '
-                       'run_command for playwright-cli; load the playwright-cli skill and its references when assigned. MCP and CLI have separate '
+                       'the Bash tool for playwright-cli; load the playwright-cli skill and its references when assigned. MCP and CLI have separate '
                        'cookies/DOM refs: keep one interface for an authentication flow or explicitly transfer '
                        'storage state. After Resume, navigate again and obtain fresh snapshot refs.')
         if available_tools:

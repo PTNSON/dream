@@ -71,8 +71,8 @@ class ValveTests(unittest.IsolatedAsyncioTestCase):
             tool = harden([StructuredTool.from_function(coroutine=dump, name="dump")], workdir=wd)[0]
             with self._limit(100):
                 out = await tool.ainvoke({})
-            self.assertIn("read_file", out)
-            self.assertLess(len(out), 5000)
+            self.assertIn("Read", out)
+            self.assertLess(len(out), 31000)  # _HEAD=30000 head slice + pointer; proves truncation from 50000
             files = os.listdir(os.path.join(wd, "cmd-output"))
             self.assertEqual(len(files), 1)
             with open(os.path.join(wd, "cmd-output", files[0]), encoding="utf-8") as fh:
@@ -87,7 +87,7 @@ class ValveTests(unittest.IsolatedAsyncioTestCase):
             with self._limit(100):
                 out = await tool.ainvoke({})
             self.assertIsInstance(out, str)
-            self.assertIn("read_file", out)
+            self.assertIn("Read", out)
             files = os.listdir(os.path.join(wd, "cmd-output"))
             with open(os.path.join(wd, "cmd-output", files[0]), encoding="utf-8") as fh:
                 recovered = json.load(fh)
@@ -114,8 +114,8 @@ class ValveTests(unittest.IsolatedAsyncioTestCase):
             tool = harden([StructuredTool.from_function(func=dump, name="dump")], workdir=wd)[0]
             with self._limit(100):
                 out = tool.invoke({})
-            self.assertIn("read_file", out)
-            self.assertLess(len(out), 5000)
+            self.assertIn("Read", out)
+            self.assertLess(len(out), 31000)  # _HEAD=30000 head slice + pointer; proves truncation from 50000
 
     async def test_zero_limit_disables_valve(self):
         big = "q" * 50000

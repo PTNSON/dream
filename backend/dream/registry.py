@@ -1,10 +1,11 @@
 """Database-backed agent/prompt/profile/tool visibility; no provider secrets in rows."""
 from __future__ import annotations
 
+import json
 import re
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator, model_validator
 
 from . import prompts, skillkit
 from .config import CONFIG
@@ -45,6 +46,42 @@ class BindingsInput(Input):
     tools: list[str] = Field(default_factory=list, max_length=200)
     skills: list[str] = Field(default_factory=list, max_length=100)
     mcp: list[str] = Field(default_factory=list, max_length=50)
+
+
+class CustomToolInput(Input):
+    # One input for all Weaver kinds. kind='shell' is a non-callable CLI hint whose key is a
+    # free-form display label; the callable kinds need a strict identifier key.
+    key: str = Field(min_length=1, max_length=120)
+    description: str = Field(min_length=1, max_length=4000)
+    kind: Literal['shell', 'command', 'script', 'http']
+    exec: dict = Field(default_factory=dict)
+    input_schema: dict = Field(default_factory=dict)
+    enabled: StrictBool = True
+
+    @model_validator(mode='after')
+    def check_exec(self):
+        if '\n' in self.key or '\r' in self.key:
+            raise ValueError('tool key must be single-line')
+        if self.kind != 'shell' and not re.fullmatch(KEY, self.key):
+            raise ValueError('key must start with a lowercase letter and contain only '
+                             'lowercase letters, digits, hyphen or underscore')
+        if len(json.dumps(self.exec)) > 20000 or len(json.dumps(self.input_schema)) > 20000:
+            raise ValueError('exec or input_schema is too large')
+        if self.kind == 'command' and not str(self.exec.get('command', '')).strip():
+            raise ValueError('command tools need a non-empty exec.command')
+        if self.kind == 'script' and not str(self.exec.get('code', '')).strip():
+            raise ValueError('script tools need a non-empty exec.code')
+        if self.kind == 'http':
+            if not str(self.exec.get('url', '')).strip():
+                raise ValueError('http tools need a non-empty exec.url')
+            props = self.input_schema.get('properties')
+            if not isinstance(props, dict) or not props:
+                raise ValueError('http tools need an input_schema with named properties')
+        return self
+
+
+class CustomToolBindingsInput(Input):
+    tools: list[str] = Field(default_factory=list, max_length=200)
 
 
 class ProfileInput(Input):
@@ -141,7 +178,7 @@ class Registry:
                 await con.execute("SELECT pg_advisory_xact_lock(hashtextextended('dream-pentest-groups-seed',0))")
                 if not await con.fetchval("SELECT EXISTS(SELECT 1 FROM registry_seed_flags WHERE key='pentest-groups-v1')"):
                     for key in ('recon', 'discovery', 'exploit', 'scan'):
-                        await con.execute("INSERT INTO registry_agent_skills VALUES('worker',$1) ON CONFLICT DO NOTHING", f'web-{key}')
+                        await con.execute("INSERT INTO registry_agent_skills SELECT 'worker',$1 WHERE EXISTS(SELECT 1 FROM registry_agents WHERE key='worker') ON CONFLICT DO NOTHING", f'web-{key}')
                     await con.execute("INSERT INTO registry_seed_flags VALUES('pentest-groups-v1')")
                 # One-time cleanup for installs seeded before the MCP→CLI migration:
                 # drop the pentest MCP servers and their worker bindings. The web-*
@@ -151,6 +188,19 @@ class Registry:
                     await con.execute("DELETE FROM registry_agent_mcp WHERE server_key=ANY($1::text[])", groups)
                     await con.execute("DELETE FROM registry_mcp WHERE key=ANY($1::text[])", groups)
                     await con.execute("INSERT INTO registry_seed_flags VALUES('pentest-mcp-removed-v1')")
+            # Shell CLI-hint rows (kind='shell' in registry_custom_tools): seed the catalog,
+            # bind it all to the worker, and reset run_command's catalogued description to the
+            # base sentence — the per-tool one-liners now live in rows, not the description.
+            # Runs before the agents-v1 early return so existing installs receive it too.
+            async with con.transaction():
+                await con.execute("SELECT pg_advisory_xact_lock(hashtextextended('dream-shell-hints-seed',0))")
+                if not await con.fetchval("SELECT EXISTS(SELECT 1 FROM registry_seed_flags WHERE key='shell-hints-v1')"):
+                    from .tools.shell import SEED_SHELL_HINTS, RUN_COMMAND_DESC
+                    for hint_key, hint_desc in SEED_SHELL_HINTS:
+                        await con.execute("INSERT INTO registry_custom_tools(key,description,kind) VALUES($1,$2,'shell') ON CONFLICT(key) DO NOTHING", hint_key, hint_desc)
+                        await con.execute("INSERT INTO registry_agent_custom_tools SELECT 'worker',$1 WHERE EXISTS(SELECT 1 FROM registry_agents WHERE key='worker') ON CONFLICT DO NOTHING", hint_key)
+                    await con.execute("UPDATE registry_tools SET description=$1 WHERE name='run_command'", RUN_COMMAND_DESC)
+                    await con.execute("INSERT INTO registry_seed_flags VALUES('shell-hints-v1')")
             if await con.fetchval("SELECT EXISTS(SELECT 1 FROM registry_seed_flags WHERE key='agents-v1') AND EXISTS(SELECT 1 FROM registry_agents WHERE key='mainagent')"):
                 return
             async with con.transaction():
@@ -170,6 +220,10 @@ class Registry:
                         await con.execute('INSERT INTO registry_prompts VALUES($1,1,$2,now())', key, body)
                         for name in skillkit.visible_for(key):
                             await con.execute('INSERT INTO registry_agent_skills VALUES($1,$2) ON CONFLICT DO NOTHING', key, name)
+                # Fresh installs create builtin agents here; bind the seeded shell-hint
+                # catalog (kind='shell') to the worker (existing installs bound it in the
+                # migration block above, which skips the bind until the worker row exists).
+                await con.execute("INSERT INTO registry_agent_custom_tools SELECT 'worker',key FROM registry_custom_tools WHERE kind='shell' ON CONFLICT DO NOTHING")
                 await con.execute(
                     "INSERT INTO registry_triggers(agent_key,event,message,enabled) "
                     "SELECT 'reporter','finding.created','Document the assigned finding using recorded evidence.',false "
@@ -211,10 +265,12 @@ class Registry:
                 p = await con.fetchrow('SELECT revision,body FROM registry_prompts WHERE agent_key=$1 ORDER BY revision DESC LIMIT 1', key)
                 tools = await con.fetch('SELECT t.* FROM registry_agent_tools b JOIN registry_tools t ON t.name=b.tool_name WHERE b.agent_key=$1 AND t.enabled ORDER BY t.name', key)
                 skills = await con.fetch('SELECT skill_name FROM registry_agent_skills WHERE agent_key=$1 ORDER BY skill_name', key)
+                custom = await con.fetch('SELECT t.* FROM registry_agent_custom_tools b JOIN registry_custom_tools t ON t.key=b.tool_key WHERE b.agent_key=$1 AND t.enabled ORDER BY t.key', key)
                 servers = await con.fetch('SELECT m.* FROM registry_agent_mcp b JOIN registry_mcp m ON m.key=b.server_key WHERE b.agent_key=$1 AND m.enabled ORDER BY m.key', key)
                 profile = await con.fetchrow('SELECT * FROM registry_profiles WHERE key=$1', a['profile_key']) if a['profile_key'] else None
         return {**dict(a), 'prompt': p['body'], 'prompt_revision': p['revision'],
                 'tools': [r['name'] for r in tools], 'skills': [r['skill_name'] for r in skills],
+                'custom_tools': [dict(r) for r in custom],
                 'mcp': [dict(r) for r in servers], 'profile': dict(profile) if profile else None}
 
     async def create(self, data: AgentInput):
@@ -272,6 +328,36 @@ class Registry:
                 for table, values in [('registry_agent_tools',selected_tools),('registry_agent_skills',data.skills),('registry_agent_mcp',data.mcp)]:
                     for value in sorted(set(values)):
                         await con.execute(f'INSERT INTO {table} VALUES($1,$2)', key, value)
+        return await self.get(key)
+
+    async def save_custom_tool(self, data: CustomToolInput):
+        async with self.pool.acquire() as con:
+            await con.execute(
+                'INSERT INTO registry_custom_tools(key,description,kind,exec,input_schema,enabled) '
+                'VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(key) DO UPDATE SET '
+                'description=$2,kind=$3,exec=$4,input_schema=$5,enabled=$6',
+                data.key, data.description, data.kind, data.exec, data.input_schema, data.enabled)
+        return data.model_dump()
+
+    async def delete_custom_tool(self, key):
+        async with self.pool.acquire() as con:
+            await con.execute('DELETE FROM registry_custom_tools WHERE key=$1', key)
+
+    async def bind_custom_tools(self, key, data: CustomToolBindingsInput):
+        async with self.pool.acquire() as con:
+            async with con.transaction():
+                agent = await con.fetchrow('SELECT role FROM registry_agents WHERE key=$1 FOR UPDATE', key)
+                if not agent:
+                    raise ValueError('agent not found')
+                if data.tools and agent['role'] in ('goals', 'reporter', 'mainagent'):
+                    raise ValueError('this role cannot receive probe-capable custom tools')
+                if data.tools:
+                    rows = await con.fetch('SELECT key FROM registry_custom_tools WHERE key=ANY($1::text[]) AND enabled', data.tools)
+                    if set(data.tools) != {r['key'] for r in rows}:
+                        raise ValueError('custom tool missing or disabled')
+                await con.execute('DELETE FROM registry_agent_custom_tools WHERE agent_key=$1', key)
+                for tool in sorted(set(data.tools)):
+                    await con.execute('INSERT INTO registry_agent_custom_tools VALUES($1,$2)', key, tool)
         return await self.get(key)
 
     async def profile(self, data: ProfileInput):

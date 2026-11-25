@@ -33,8 +33,8 @@ class RetestModel(ContextChatModel):
             return ChatResult(generations=[ChatGeneration(message=AIMessage(content='No verification performed.'))])
         if phase < 4:
             name, args = [('get_retest_context', {}),
-                          ('http_request', {'method': 'GET', 'url': 'https://example.test/control'}),
-                          ('http_request', {'method': 'GET', 'url': 'https://example.test/probe'}),
+                          ('WebFetch', {'url': 'https://example.test/control'}),
+                          ('WebFetch', {'url': 'https://example.test/probe'}),
                           ('get_retest_observations', {})][phase]
         elif phase == 4:
             results = json.loads(messages[-1].content)['observations']

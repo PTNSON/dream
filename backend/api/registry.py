@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import Field
 
-from dream.registry import Registry, Input, AgentInput, AgentConfig, PromptInput, BindingsInput, ProfileInput, MCPInput, TriggerInput
+from dream.registry import Registry, Input, AgentInput, AgentConfig, PromptInput, BindingsInput, ProfileInput, MCPInput, TriggerInput, CustomToolInput, CustomToolBindingsInput
 from dream.conversations import create_conversation, run_conversation
 from dream.recovery import TaskBusy
 from .skill_packages import router as skill_packages_router
@@ -158,6 +158,28 @@ async def enable_tool(name: str, data: EnabledInput, request: Request):
     return dict(row)
 
 
+@router.get('/custom-tools')
+async def custom_tools(request: Request):
+    async with request.app.state.pool.acquire() as con:
+        return [dict(r) for r in await con.fetch('SELECT * FROM registry_custom_tools ORDER BY key')]
+
+
+@router.put('/custom-tools')
+async def save_custom_tool(data: CustomToolInput, request: Request):
+    return await reg(request).save_custom_tool(data)
+
+
+@router.delete('/custom-tools/{key}')
+async def delete_custom_tool(key: str, request: Request):
+    await reg(request).delete_custom_tool(key)
+    return {'deleted': True}
+
+
+@router.put('/agents/{key}/custom-tools')
+async def bind_custom_tools(key: str, data: CustomToolBindingsInput, request: Request):
+    return await reg(request).bind_custom_tools(key, data)
+
+
 router.include_router(skill_packages_router)
 
 
@@ -205,6 +227,7 @@ async def system_catalog(request: Request):
         agents = [dict(r) for r in await con.fetch('SELECT * FROM registry_agents ORDER BY builtin DESC,key')]
         for table, column, target in [('registry_agent_tools','tool_name','tools'),
                                       ('registry_agent_skills','skill_name','skills'),
+                                      ('registry_agent_custom_tools','tool_key','custom_tools'),
                                       ('registry_agent_mcp','server_key','mcp_keys')]:
             rows = await con.fetch(f'SELECT agent_key,{column} AS value FROM {table} ORDER BY {column}')
             for agent in agents:
@@ -212,12 +235,14 @@ async def system_catalog(request: Request):
         profiles = [dict(r) for r in await con.fetch('SELECT * FROM registry_profiles ORDER BY key')]
         tools = [dict(r) for r in await con.fetch('SELECT * FROM registry_tools ORDER BY name')]
         servers = [dict(r) for r in await con.fetch('SELECT * FROM registry_mcp ORDER BY key')]
+        custom_tools_catalog = [dict(r) for r in await con.fetch('SELECT * FROM registry_custom_tools ORDER BY key')]
     for profile in profiles:
         profile['credential_configured'] = credential(profile['model'], profile['api_key_env'])
     url = urlsplit(CONFIG.llm_base_url)
     clean_url = urlunsplit((url.scheme, url.netloc.split('@')[-1], url.path, '', ''))
     return {
         'agents': agents, 'profiles': profiles, 'tools': tools, 'mcp': servers,
+        'custom_tools': custom_tools_catalog,
         'skills': [{'name': s.name, 'description': s.description} for s in get_registry(CONFIG.skills_dir)],
         'runtime': {'model': CONFIG.model, 'base_url': clean_url,
                     'api_key_env': 'DREAM_LLM_API_KEY' if CONFIG.llm_api_key else '',

@@ -18,7 +18,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from pydantic import ValidationError
 
 from dream.registry import Registry, AgentInput, AgentConfig, PromptInput, BindingsInput, ProfileInput, MCPInput, TriggerInput, BUILTINS
-from dream.agent_runtime import RuntimeAgent, candidate_tools, seed_catalog
+from dream.agent_runtime import RuntimeAgent, candidate_tools, seed_catalog, BASE_TOOL_NAMES
 from dream import llm, registry_jobs
 from dream.conversations import create_conversation, run_conversation
 from dream.agents.worker import build_worker_agent
@@ -178,7 +178,7 @@ class RegistryPostgresTests(unittest.IsolatedAsyncioTestCase):
         with patch('dream.agents.worker.get_model',return_value=model):
             graph = build_worker_agent(self.store,iid,'worker',[plugin],self.temp.name,BUILTINS['worker'])
             await graph.ainvoke({'messages':[HumanMessage('Continue')]},config={'configurable':{'thread_id':'plugin'}})
-        self.assertEqual(model.bound_tools,['record_fact'])
+        self.assertEqual([t for t in model.bound_tools if t not in BASE_TOOL_NAMES],['record_fact'])
 
     async def test_concurrent_prompt_edit_detects_conflict_and_builtin_delete_is_rejected(self):
         results = await asyncio.gather(*[self.reg.save_prompt('specialist',PromptInput(body=body,expected_revision=1)) for body in ('First edit','Second edit')],return_exceptions=True)
@@ -196,7 +196,7 @@ class RegistryPostgresTests(unittest.IsolatedAsyncioTestCase):
         c = await create_conversation(self.pool,'specialist','skills')
         with patch('dream.conversations.get_model',return_value=model):
             await run_conversation(self.pool,c['id'],'List skills')
-        self.assertEqual(model.bound_tools,['skill'])
+        self.assertEqual([t for t in model.bound_tools if t not in BASE_TOOL_NAMES],['skill'])
         self.assertIn('api-recon',str(model.seen_messages))
 
     async def test_selected_profile_and_prompt_drive_real_worker_preserving_mandate(self):
@@ -211,7 +211,7 @@ class RegistryPostgresTests(unittest.IsolatedAsyncioTestCase):
             graph = build_worker_agent(self.store,iid,'worker',[],self.temp.name,BUILTINS['worker']+'\nPINNED mandate: mandate')
             await graph.ainvoke({'messages':[HumanMessage('Execute')]},config={'configurable':{'thread_id':'test-worker'}})
         self.assertEqual(profile.call_args.args[0]['key'],'selected')
-        self.assertEqual(model.bound_tools,['record_fact'])
+        self.assertEqual([t for t in model.bound_tools if t not in BASE_TOOL_NAMES],['record_fact'])
         self.assertIn('Special worker instructions',str(model.seen_messages))
         self.assertIn('PINNED mandate: mandate',str(model.seen_messages))
         self.assertEqual(len(await self.store.list_facts()),1)
@@ -416,7 +416,7 @@ class RegistryPostgresTests(unittest.IsolatedAsyncioTestCase):
         await self.reg.bindings('specialist',BindingsInput())
         fresh = ScriptedChatModel(responses=[AIMessage(content='No tools.')])
         with patch('dream.conversations.get_model',return_value=fresh): await run_conversation(self.pool,c['id'],'Continue without tools')
-        self.assertFalse(fresh.bound_tools)
+        self.assertFalse([t for t in fresh.bound_tools if t not in BASE_TOOL_NAMES])
 
     async def test_wrapup_skips_mcp_connection_but_preserves_fact_save(self):
         from dream.execution import RunControl, execution_scope
