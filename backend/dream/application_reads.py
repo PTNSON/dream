@@ -134,9 +134,9 @@ class ApplicationReads(GraphReader):
             total=await con.fetchval("SELECT count(*) FROM explorations e LEFT JOIN task_executions q ON q.exploration_id=e.id WHERE NOT e.conversation_only AND ($1::text IS NULL OR e.status=$1) AND (e.goal ILIKE $2 OR e.description ILIKE $2) AND ($3::text IS NULL OR "+state_sql+"=$3)",status,literal_contains(q),state)
             rows=await con.fetch("SELECT e.id,e.goal,e.description,e.status,e.round_no,e.created_at,e.updated_at,q.started_at,q.ended_at,q.workers,q.state AS admission_state,"
                 "CASE WHEN q.state='running' AND q.control_action='pause' THEN 'pausing' WHEN q.state='running' AND q.control_action='stop' THEN 'stopping' ELSE q.state END AS execution_state "
-                "FROM explorations e LEFT JOIN task_executions q ON q.exploration_id=e.id WHERE NOT e.conversation_only AND e.id>$1 "
-                "AND ($2::text IS NULL OR e.status=$2) AND (e.goal ILIKE $3 OR e.description ILIKE $3) AND ($5::text IS NULL OR "+state_sql+"=$5) ORDER BY e.id LIMIT $4",
-                after_id,status,literal_contains(q),limit+1,state)
+                "FROM explorations e LEFT JOIN task_executions q ON q.exploration_id=e.id WHERE NOT e.conversation_only AND ($1::bigint IS NULL OR e.id<$1) "
+                "AND ($2::text IS NULL OR e.status=$2) AND (e.goal ILIKE $3 OR e.description ILIKE $3) AND ($5::text IS NULL OR "+state_sql+"=$5) ORDER BY e.id DESC LIMIT $4",
+                after_id or None,status,literal_contains(q),limit+1,state)
             result=self._items(rows,limit,'tasks')
             result['tasks']=await self._task_metrics(con,rows[:limit])
             result['total']=total

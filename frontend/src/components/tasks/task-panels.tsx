@@ -884,9 +884,24 @@ export function TaskFindings({ id }: { id: string }) {
   const page = useTaskResource<PageInfo & { nodes: Node[] }>(
     `/${id}/nodes?kind=finding&limit=100&after_id=${cursors[cursors.length - 1]}`,
   );
+  const sortedRows = useMemo(() => {
+    const rank = (node: Node) => {
+      const order: Record<string, number> = {
+        critical: 0,
+        high: 1,
+        medium: 2,
+        low: 3,
+        info: 4,
+      };
+      return order[taskNodeSeverity(node).toLowerCase()] ?? 5;
+    };
+    return [...(page.data?.nodes ?? [])].sort(
+      (a, b) => rank(a) - rank(b) || Number(b.id) - Number(a.id),
+    );
+  }, [page.data?.nodes]);
   const nodes = {
     ...page,
-    rows: page.data?.nodes ?? [],
+    rows: sortedRows,
     more: page.data?.has_more ?? false,
   };
   const [selected, setSelected] = useState<Node | null>(null);
