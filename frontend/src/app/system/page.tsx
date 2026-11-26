@@ -1,4 +1,5 @@
 import { redirect } from "next/navigation";
-export default function Page() {
-  redirect("/system/llm");
+
+export default function SystemHome() {
+  redirect("/system/agents");
 }

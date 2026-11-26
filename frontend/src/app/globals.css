@@ -2,33 +2,126 @@
 @tailwind components;
 @tailwind utilities;
 
-/* Light-only palette (no theme toggle). Matches ScopeWeaver's neutral light theme. */
+/* Clean white operator theme with one accent color (layout idea from xalgorix). */
 :root {
-  --background: 0 0% 100%;
-  --foreground: 0 0% 4%;
-  --card: 0 0% 100%;
-  --card-foreground: 0 0% 4%;
-  --primary: 0 0% 9%;
-  --primary-foreground: 0 0% 98%;
-  --secondary: 0 0% 96%;
-  --secondary-foreground: 0 0% 9%;
-  --muted: 0 0% 96%;
-  --muted-foreground: 0 0% 45%;
-  --accent: 0 0% 96%;
-  --accent-foreground: 0 0% 9%;
-  --border: 0 0% 90%;
-  --input: 0 0% 90%;
-  --ring: 0 0% 64%;
-  --radius: 0.625rem;
+  --background: #f6f7f9;
+  --foreground: #0f1115;
+  --card: #ffffff;
+  --muted: #f1f2f5;
+  --muted-foreground: #5f6470;
+  --accent: #eef0f4;
+  --accent-foreground: #0f1115;
+  --brand: #4f46e5;
+  --brand-hover: #4338ca;
+  --brand-foreground: #ffffff;
+  --brand-subtle: #eef0ff;
+  --border: #e3e5ea;
+  --input: #ffffff;
+  --ring: #6366f1;
+  --success: #059669;
+  --warning: #d97706;
+  --danger: #dc2626;
+  --sev-critical: #b91c1c;
+  --sev-high: #ea580c;
+  --sev-medium: #ca8a04;
+  --sev-low: #2563eb;
+  --sev-info: #6b7280;
+  color-scheme: light;
 }
 
-* {
-  border-color: hsl(var(--border));
+@layer base {
+  html,
+  body {
+    height: 100%;
+  }
+  body {
+    @apply bg-background text-foreground font-sans antialiased;
+    overflow: hidden;
+  }
+  *,
+  *::before,
+  *::after {
+    border-color: var(--border);
+  }
+  ::selection {
+    background: var(--brand-subtle);
+  }
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: #d4d7de;
+    border-radius: 6px;
+    border: 2px solid transparent;
+    background-clip: padding-box;
+  }
 }
 
-body {
-  background-color: hsl(var(--background));
-  color: hsl(var(--foreground));
-  font-feature-settings: "rlig" 1, "calt" 1;
-  -webkit-font-smoothing: antialiased;
+/* Markdown rendered from agent output. */
+.prose-dream {
+  @apply text-sm leading-relaxed break-words;
+}
+.prose-dream p,
+.prose-dream ul,
+.prose-dream ol,
+.prose-dream pre,
+.prose-dream table,
+.prose-dream blockquote {
+  @apply my-2;
+}
+.prose-dream ul {
+  @apply list-disc pl-5;
+}
+.prose-dream ol {
+  @apply list-decimal pl-5;
+}
+.prose-dream h1,
+.prose-dream h2,
+.prose-dream h3,
+.prose-dream h4 {
+  @apply mb-1 mt-3 font-semibold;
+}
+.prose-dream h1 {
+  @apply text-lg;
+}
+.prose-dream h2 {
+  @apply text-base;
+}
+.prose-dream code {
+  @apply rounded bg-muted px-1 py-0.5 font-mono text-[12px];
+}
+.prose-dream pre {
+  @apply overflow-x-auto rounded-md border border-border bg-muted p-3;
+}
+.prose-dream pre code {
+  @apply bg-transparent p-0;
+}
+.prose-dream a {
+  @apply text-brand underline;
+}
+.prose-dream table {
+  @apply w-full border-collapse text-xs;
+}
+.prose-dream th,
+.prose-dream td {
+  @apply border border-border px-2 py-1 text-left;
+}
+.prose-dream blockquote {
+  @apply border-l-2 border-border pl-3 text-muted-foreground;
+}
+
+/* JSON tree (react-json-view-lite) */
+.json-tree {
+  @apply font-mono text-[12px] leading-5;
+}
+.json-tree .json-label {
+  @apply text-muted-foreground;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation: none !important;
+    transition: none !important;
+  }
 }

@@ -1,24 +1,69 @@
 "use client";
-import { useEffect, useMemo, useRef, useState } from "react";
+
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
+import { Search } from "lucide-react";
+import { Button, Checkbox, Dialog, ErrorText, Field, Select, Textarea } from "@/components/ui";
 import { taskRequest } from "@/lib/task-client";
 import { systemRequest } from "@/lib/system-client";
 import type { Task } from "@/lib/task-types";
-import { DashboardSearch, DashboardSelect } from "../ui/dashboard-controls";
-import { TaskButton, TaskCheckbox, TaskDialog, TaskError } from "./task-ui";
-import styles from "./tasks.module.css";
 
-function matches(query: string, text: string) {
-  return text.toLowerCase().includes(query.trim().toLowerCase());
+type Company = { id: string; name: string };
+
+function PickList<T>({
+  items, selected, label, max, onToggle, placeholder, empty,
+}: {
+  items: T[];
+  selected: string[];
+  label: (item: T) => string;
+  max?: number;
+  onToggle: (id: string, checked: boolean) => void;
+  placeholder: string;
+  empty: string;
+}) {
+  const [query, setQuery] = useState("");
+  const visible = useMemo(
+    () => items.filter((item) => label(item).toLowerCase().includes(query.trim().toLowerCase())),
+    [items, query, label],
+  );
+  if (!items.length) return <p className="rounded-md border border-dashed border-border px-3 py-2 text-xs text-muted-foreground">{empty}</p>;
+  return (
+    <div className="overflow-hidden rounded-md border border-border">
+      <div className="relative border-b border-border">
+        <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+        <input
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder={placeholder}
+          className="h-9 w-full bg-transparent pl-8 pr-3 text-sm focus:outline-none"
+        />
+      </div>
+      <div className="max-h-40 space-y-1 overflow-y-auto p-2">
+        {visible.map((item) => {
+          const id = String((item as { id: string | number }).id);
+          const on = selected.includes(id);
+          return (
+            <Checkbox
+              key={id}
+              className="flex w-full"
+              checked={on}
+              disabled={!on && max !== undefined && selected.length >= max}
+              onChange={(checked) => onToggle(id, checked)}
+              label={<span className="line-clamp-1">{label(item)}</span>}
+            />
+          );
+        })}
+        {!visible.length && <p className="px-1 text-xs text-muted-foreground">No matches.</p>}
+      </div>
+    </div>
+  );
 }
 
 export function CreateTask({
-  open,
-  onOpenChange,
-  sourceTasks,
+  open, onOpenChange, sourceTasks,
 }: {
   open: boolean;
-  onOpenChange: (value: boolean) => void;
+  onOpenChange: (open: boolean) => void;
   sourceTasks: Task[];
 }) {
   const router = useRouter();
@@ -27,27 +72,20 @@ export function CreateTask({
   const [workers, setWorkers] = useState("1");
   const [start, setStart] = useState(false);
   const [sources, setSources] = useState<string[]>([]);
-  const [taskQuery, setTaskQuery] = useState("");
-  const [companies, setCompanies] = useState<{ id: string; name: string }[]>([]);
+  const [companies, setCompanies] = useState<Company[]>([]);
   const [companyIds, setCompanyIds] = useState<string[]>([]);
-  const [companyQuery, setCompanyQuery] = useState("");
-  const [seedFirstIntent, setSeedFirstIntent] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const lock = useRef(false);
+
   useEffect(() => {
-    if (open) void systemRequest<{ id: string; name: string }[]>("companies")
-      .then(setCompanies).catch(() => setCompanies([]));
+    if (open) void systemRequest<Company[]>("companies").then(setCompanies).catch(() => setCompanies([]));
   }, [open]);
-  const visibleTasks = useMemo(
-    () => sourceTasks.filter((task) => matches(taskQuery, task.goal)),
-    [sourceTasks, taskQuery],
-  );
-  const visibleCompanies = useMemo(
-    () => companies.filter((company) => matches(companyQuery, company.name)),
-    [companies, companyQuery],
-  );
-  async function submit(event: React.FormEvent) {
+
+  const toggle = (set: typeof setSources) => (id: string, checked: boolean) =>
+    set((values) => (checked ? [...values, id] : values.filter((v) => v !== id)));
+
+  async function submit(event: FormEvent) {
     event.preventDefault();
     if (lock.current || !goal.trim()) return;
     lock.current = true;
@@ -63,191 +101,98 @@ export function CreateTask({
           start,
           source_task_ids: sources,
           company_ids: companyIds,
-          seed_first_intent: seedFirstIntent,
         }),
       });
       onOpenChange(false);
       router.push(`/tasks/${String(task.id)}`);
-    } catch (cause) {
-      setError(
-        cause instanceof Error ? cause.message : "Could not create task.",
-      );
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not create task.");
     } finally {
       lock.current = false;
       setPending(false);
     }
   }
+
   return (
-    <TaskDialog
+    <Dialog
       open={open}
-      onOpenChange={onOpenChange}
+      onOpenChange={(v) => !pending && onOpenChange(v)}
+      size="md"
       title="Create task"
-      description="Define the objective and scope for the agents."
-      sheet
-      pending={pending}
+      description="Define the objective and scope for the agents. Only point Dream at targets you are authorized to test."
     >
-      <form className={styles.form} onSubmit={submit}>
-        <TaskError message={error} />
-        <div className={styles.field}>
-          <label htmlFor="task-description">Description</label>
-          <textarea
-            id="task-description"
-            className={styles.textarea}
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            maxLength={100000}
-            rows={6}
-            placeholder="Test target and background, e.g. test the example.com site"
-            disabled={pending}
-          />
-          <span className={styles.help}>
-            Targets, scope boundaries, constraints and any useful context.
-            Include the allowed targets and any actions to avoid.
-          </span>
-        </div>
-        <div className={styles.field}>
-          <label htmlFor="task-goal">
-            Target <span aria-hidden="true">*</span>
-          </label>
-          <textarea
-            id="task-goal"
-            className={styles.textarea}
-            value={goal}
-            onChange={(e) => setGoal(e.target.value)}
+      <form onSubmit={submit} className="space-y-5">
+        <ErrorText message={error} />
+        <Field label={<>Goal <span className="text-danger">*</span></>} help="The outcome the agents work towards; planning and goal assessment are measured against it.">
+          <Textarea
             required
-            maxLength={100000}
             rows={3}
+            maxLength={100000}
+            value={goal}
+            disabled={pending}
+            onChange={(e) => setGoal(e.target.value)}
             placeholder="Desired result, e.g. identify and prove every exploitable vulnerability"
-            disabled={pending}
           />
-          <span className={styles.help}>
-            The outcome the agents work towards; planning and goal assessment
-            are measured against it.
-          </span>
-        </div>
-        <div className={styles.field}>
-          <span className={styles.fieldLabel}>Worker concurrency</span>
-          <DashboardSelect
-            label="Worker concurrency"
+        </Field>
+        <Field label="Description" help="Targets, scope boundaries, constraints and any useful context. Include the allowed targets and any actions to avoid.">
+          <Textarea
+            rows={6}
+            maxLength={100000}
+            value={description}
+            disabled={pending}
+            onChange={(e) => setDescription(e.target.value)}
+            placeholder="Test target and background, e.g. test the example.com site"
+          />
+        </Field>
+        <Field label="Worker concurrency" help="Maximum number of worker agents running at once for this task.">
+          <Select
             value={workers}
-            onValueChange={setWorkers}
-            options={Array.from({ length: 32 }, (_, index) => index + 1).map(
-              (n) => ({
-                value: String(n),
-                label: `${n} ${n === 1 ? "worker" : "workers"}`,
-              }),
-            )}
+            onChange={(e) => setWorkers(e.target.value)}
+            disabled={pending}
+            options={Array.from({ length: 10 }, (_, i) => ({ value: String(i + 1), label: `${i + 1} ${i ? "workers" : "worker"}` }))}
           />
-          <span className={styles.help}>
-            Maximum number of worker agents running at once for this task.
-          </span>
-        </div>
-        <div className={styles.field}>
-          <span className={styles.fieldLabel}>
-            Reference tasks <span className={styles.muted}>Optional · up to 8</span>
-          </span>
-          <DashboardSearch
-            aria-label="Search reference tasks"
+        </Field>
+        <Field
+          label="Reference tasks"
+          hint={`Optional · ${sources.length}/8 selected`}
+          help="Linked tasks contribute their facts and findings read-only; this task writes to its own graph."
+        >
+          <PickList
+            items={sourceTasks}
+            selected={sources}
+            max={8}
+            label={(t) => `#${t.id} · ${t.goal}`}
+            onToggle={toggle(setSources)}
             placeholder="Search task objectives"
-            value={taskQuery}
-            onChange={(e) => setTaskQuery(e.target.value)}
-            disabled={pending}
+            empty="No other tasks yet."
           />
-          {sourceTasks.length > 0 ? (
-            <div className={styles.sourceList}>
-              {visibleTasks.map((task) => (
-                <TaskCheckbox
-                  key={String(task.id)}
-                  checked={sources.includes(String(task.id))}
-                  disabled={
-                    pending ||
-                    (!sources.includes(String(task.id)) && sources.length >= 8)
-                  }
-                  onCheckedChange={(checked) =>
-                    setSources((values) =>
-                      checked
-                        ? [...values, String(task.id)]
-                        : values.filter((id) => id !== String(task.id))
-                    )
-                  }
-                  label={task.goal}
-                />
-              ))}
-            </div>
-          ) : null}
-          <span className={styles.help}>
-            {sourceTasks.length > 0
-              ? "Link up to 8 tasks. Their facts and findings are inherited read-only; this task writes to its own graph."
-              : "No other tasks yet. Linked tasks contribute their facts and findings read-only."}
-          </span>
-        </div>
-        <div className={styles.field}>
-          <span className={styles.fieldLabel}>Companies in scope</span>
-          <DashboardSearch
-            aria-label="Search companies"
+        </Field>
+        <Field
+          label="Companies in scope"
+          hint={companyIds.length ? `${companyIds.length} selected` : "Optional"}
+          help="Assets and scope rules of selected companies become this task's scope context."
+        >
+          <PickList
+            items={companies}
+            selected={companyIds}
+            label={(c) => c.name}
+            onToggle={toggle(setCompanyIds)}
             placeholder="Search company name"
-            value={companyQuery}
-            onChange={(e) => setCompanyQuery(e.target.value)}
-            disabled={pending}
+            empty="No companies yet — create them in Assets → Companies."
           />
-          {companies.length > 0 ? (
-            <div className={styles.sourceList}>
-              {visibleCompanies.map((company) => (
-                <TaskCheckbox
-                  key={company.id}
-                  checked={companyIds.includes(company.id)}
-                  disabled={pending}
-                  onCheckedChange={(checked) =>
-                    setCompanyIds((ids) =>
-                      checked
-                        ? [...ids, company.id]
-                        : ids.filter((id) => id !== company.id)
-                    )
-                  }
-                  label={company.name}
-                />
-              ))}
-            </div>
-          ) : null}
-          <span className={styles.help}>
-            {companies.length > 0
-              ? "Assets and scope rules of selected companies become this task's scope context."
-              : "No companies yet — create them in Assets → Companies. Their assets and scope rules then become available here."}
-          </span>
-        </div>
-        <details className={styles.field}>
-          <summary>Advanced settings</summary>
-          <TaskCheckbox
-            checked={seedFirstIntent}
-            onCheckedChange={setSeedFirstIntent}
-            disabled={pending}
-            label="Dispatch first intent directly"
-          />
-          <span className={styles.help}>
-            Starts one objective intent before the first planner round, so a
-            worker begins immediately. Recommended for CTF-like targets often
-            solved by one worker; when disabled, planning precedes execution.
-          </span>
-        </details>
-        <TaskCheckbox
-          checked={start}
-          onCheckedChange={setStart}
-          disabled={pending}
-          label="Start after creating"
-        />
-        <div className={styles.dialogFooter}>
-          <TaskButton disabled={pending} onClick={() => onOpenChange(false)}>
-            Cancel
-          </TaskButton>
-          <TaskButton
-            type="submit"
-            variant="primary"
-            disabled={pending || !goal.trim()}
-          >
-            {pending ? "Creating…" : start ? "Create & start" : "Create task"}
-          </TaskButton>
+        </Field>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
+          <Checkbox checked={start} onChange={setStart} disabled={pending} label="Start after creating" />
+          <div className="flex gap-2">
+            <Button disabled={pending} onClick={() => onOpenChange(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" loading={pending} disabled={!goal.trim()}>
+              {start ? "Create & start" : "Create task"}
+            </Button>
+          </div>
         </div>
       </form>
-    </TaskDialog>
+    </Dialog>
   );
 }

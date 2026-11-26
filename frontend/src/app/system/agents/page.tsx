@@ -1,6 +1,7 @@
-import type { Metadata } from "next";
-import { AgentsPage } from "@/components/system/agents-page";
-export const metadata: Metadata = { title: "Agents — Dream" };
+import { AgentsPage } from "@/components/system/agents/agents-page";
+
+export const metadata = { title: "Agents — Dream" };
+
 export default function Page() {
   return <AgentsPage />;
 }

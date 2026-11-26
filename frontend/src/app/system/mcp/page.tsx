@@ -1,6 +1,7 @@
-import type { Metadata } from "next";
-import { MCPPage } from "@/components/system/mcp-page";
-export const metadata: Metadata = { title: "MCP — Dream" };
+import { MCPPage } from "@/components/system/mcp/mcp-page";
+
+export const metadata = { title: "MCP — Dream" };
+
 export default function Page() {
   return <MCPPage />;
 }

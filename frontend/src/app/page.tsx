@@ -1,5 +1,5 @@
-import { OverviewDashboard } from "@/components/overview-dashboard";
+import { redirect } from "next/navigation";
 
-export default function DashboardPage() {
-  return <OverviewDashboard />;
+export default function Home() {
+  redirect("/tasks");
 }
