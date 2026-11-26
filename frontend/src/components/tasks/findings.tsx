@@ -1,14 +1,13 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { Button, Card, Dialog, Empty, ErrorText, JsonBlock, MarkdownView, SeverityBadge, StatusPill, Td, Th } from "@/components/ui";
-import { taskRequest, useTaskResource } from "@/lib/task-client";
+import { Button, Card, Dialog, Empty, ErrorText, SeverityBadge, StatusPill, Td, Th } from "@/components/ui";
+import { taskRequest } from "@/lib/task-client";
+import { FindingDetail } from "./finding-detail";
 import { dateTime, taskNodeSeverity, taskNodeTitle, type Node, type PageInfo } from "@/lib/task-types";
 import { cn } from "@/lib/utils";
 
 const RANK: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3, info: 4 };
-
-type Evidence = { id: string; position: number; source_kind: string; source_id: string; role: string; note: string; summary: Record<string, unknown> };
 
 const MAX_PAGES = 30; // up to 3,000 findings counted
 
@@ -196,59 +195,6 @@ export function TaskFindings({ id }: { id: string }) {
         {selected && <FindingDetail key={selected.id} id={id} node={selected} />}
       </Dialog>
     </Card>
-    </div>
-  );
-}
-
-function FindingDetail({ id, node }: { id: string; node: Node }) {
-  const detail = useTaskResource<Node>(`/${id}/nodes/${node.id}`, 0);
-  const payload = detail.data?.payload ?? node.payload ?? {};
-  const [position, setPosition] = useState(-1);
-  const [binding, setBinding] = useState<string | null>(null);
-  const data = useTaskResource<{ bindings: Evidence[]; has_more: boolean; next_after_position: number | null; report_status?: string }>(
-    `/${id}/findings/${node.id}/evidence?limit=25&after_position=${position}`,
-    0,
-  );
-  const content = useTaskResource<unknown>(binding ? `/${id}/findings/${node.id}/evidence/${binding}` : null, 0);
-  return (
-    <div className="space-y-5">
-      <div className="flex items-center gap-2">
-        <SeverityBadge severity={taskNodeSeverity(node)} />
-        <StatusPill value={node.state} />
-        <span className="font-mono text-xs text-muted-foreground">#{node.id}</span>
-      </div>
-      <MarkdownView value={String(payload.detail ?? payload.description ?? "")} />
-      <section className="space-y-2">
-        <h3 className="text-sm font-semibold">Recorded finding</h3>
-        <ErrorText message={detail.error} />
-        {detail.loading && !detail.data ? <p className="text-sm text-muted-foreground">Loading finding record…</p> : <JsonBlock value={payload} />}
-      </section>
-      <section className="space-y-2">
-        <h3 className="text-sm font-semibold">Bound evidence</h3>
-        <ErrorText message={data.error} />
-        {data.data?.report_status && <p className="text-xs text-muted-foreground">Report: {data.data.report_status}</p>}
-        {data.data?.bindings.map((item) => (
-          <div key={item.id} className={`flex items-start gap-3 rounded-md border px-3 py-2 ${binding === item.id ? "border-brand bg-brand-subtle/40" : "border-border"}`}>
-            <div className="min-w-0 flex-1">
-              <p className="text-sm font-medium">
-                {item.source_kind} #{item.source_id} · {item.role}
-              </p>
-              <p className="break-words text-xs text-muted-foreground">{item.note || JSON.stringify(item.summary)}</p>
-            </div>
-            <Button size="xs" onClick={() => setBinding(item.id)}>
-              Inspect
-            </Button>
-          </div>
-        ))}
-        {!data.data?.bindings.length && <p className="text-sm text-muted-foreground">{data.loading ? "Loading evidence…" : "No bound evidence on this page."}</p>}
-        {data.data?.has_more && (
-          <Button size="xs" onClick={() => setPosition(data.data!.next_after_position!)}>
-            Next evidence page
-          </Button>
-        )}
-        <ErrorText message={content.error} />
-        {Boolean(content.data) && <JsonBlock value={content.data} />}
-      </section>
     </div>
   );
 }
