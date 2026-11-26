@@ -3,10 +3,10 @@
 import { useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import dynamic from "next/dynamic";
-import { ArrowLeft, RefreshCw } from "lucide-react";
+import { ArrowLeft, Clock, RefreshCw } from "lucide-react";
 import { Button, Empty, ErrorText, Notice, StatusPill } from "@/components/ui";
 import { useTaskResource } from "@/lib/task-client";
-import { dateTime, taskState, type Task } from "@/lib/task-types";
+import { dateTime, runtime, taskState, type Task } from "@/lib/task-types";
 import { cn } from "@/lib/utils";
 import { TaskActions } from "./task-actions";
 import { SessionWorkspace } from "./session/session-workspace";
@@ -77,11 +77,21 @@ export function TaskDetail({ id }: { id: string }) {
           </Button>
           {task && <TaskActions task={task} onUpdate={resource.reload} disabled={Boolean(resource.error)} />}
         </div>
-        {task?.description && (
-          <p className="ml-10 mt-0.5 truncate text-xs text-muted-foreground" title={task.description}>
-            {task.description}
+        <div className="ml-10 mt-0.5 flex items-center gap-4">
+          <p className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={task?.description}>
+            {task?.description}
           </p>
-        )}
+          {task && (
+            <span
+              className="inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground"
+              title={task.started_at ? `Started ${dateTime(task.started_at)}${task.ended_at ? ` · ended ${dateTime(task.ended_at)}` : ""}` : "Not started yet"}
+            >
+              <Clock className="h-3.5 w-3.5" />
+              Runtime
+              <span className="font-mono font-medium text-foreground">{task.started_at ? runtime(task.started_at, task.ended_at) : "—"}</span>
+            </span>
+          )}
+        </div>
         <nav className="-mb-px mt-2 flex gap-1 overflow-x-auto" role="tablist" aria-label="Task sections">
           {TABS.map((t) => (
             <button

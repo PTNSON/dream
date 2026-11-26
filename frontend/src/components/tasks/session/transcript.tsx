@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { AlertCircle, Check, ChevronRight, Clock, Loader2, MessageSquareText, Wrench } from "lucide-react";
-import { Button, Checkbox, Dialog, Empty, ErrorText, JsonBlock, MarkdownView, StatusPill } from "@/components/ui";
+import { AlertCircle, Check, Clock, Loader2, MessageSquareText, Wrench } from "lucide-react";
+import { Button, Checkbox, Dialog, Empty, ErrorText, StatusPill } from "@/components/ui";
+import { EventSummary } from "./event-view";
 import { taskRequest } from "@/lib/task-client";
 import { compactNumber, dateTime, runtime, type AgentEvent, type PageInfo, type Task } from "@/lib/task-types";
 import { excerpt, hasInvalidToolCalls, recordedText, runKey } from "@/lib/task-records";
@@ -73,10 +74,9 @@ function useChannelEvents(id: string, channel: Channel) {
   return { rows, summary, error, loading, older, loadOlder: () => requestOlder.current() };
 }
 
-export function Transcript({ id, channel }: { id: string; channel: Channel }) {
+export function Transcript({ id, channel, onOpenIntent }: { id: string; channel: Channel; onOpenIntent?: (id: string) => void }) {
   const events = useChannelEvents(id, channel);
   const [inspect, setInspect] = useState<AgentEvent | null>(null);
-  const [open, setOpen] = useState<Set<string>>(new Set());
   const [follow, setFollow] = useState(true);
   const [showRequests, setShowRequests] = useState(false);
   const scroll = useRef<HTMLDivElement>(null);
@@ -103,13 +103,6 @@ export function Transcript({ id, channel }: { id: string; channel: Channel }) {
   }, [events.rows.length, follow]);
 
   const meta = events.summary;
-  const toggle = (key: string) =>
-    setOpen((s) => {
-      const next = new Set(s);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
 
   return (
     <section className="flex h-full min-h-0 flex-col" aria-label={`${channel.agent} transcript`}>
@@ -170,21 +163,20 @@ export function Transcript({ id, channel }: { id: string; channel: Channel }) {
             const args = tool ? excerpt(event.data.input ?? event.data.output) : "";
             const name = event.tool_name ?? event.name ?? "Tool";
             const summary = tool ? name : text.replaceAll("**", "").replaceAll("`", "") || event.kind.replaceAll("_", " ");
-            const expanded = open.has(event.id);
+            const active = inspect?.id === event.id;
             return (
               <li
                 key={event.id}
                 className={cn(
                   "overflow-hidden rounded-md border bg-card",
                   failed ? "border-red-200" : tool ? "border-border" : "border-violet-100",
+                  active && "ring-2 ring-brand/40",
                 )}
               >
                 <button
                   className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-muted/50"
-                  aria-expanded={expanded}
-                  onClick={() => toggle(event.id)}
+                  onClick={() => setInspect(event)}
                 >
-                  <ChevronRight className={cn("h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform", expanded && "rotate-90")} />
                   {tool ? (
                     <Wrench className="h-3.5 w-3.5 shrink-0 text-blue-600" />
                   ) : (
@@ -201,26 +193,6 @@ export function Transcript({ id, channel }: { id: string; channel: Channel }) {
                     {failed ? <AlertCircle className="h-3.5 w-3.5" /> : awaiting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
                   </span>
                 </button>
-                {expanded && (
-                  <div className="space-y-3 border-t border-border px-4 py-3">
-                    {text && <MarkdownView value={text} />}
-                    {result && recordedText(result) && <MarkdownView value={recordedText(result)} />}
-                    <p className="text-[11px] text-muted-foreground">
-                      Recorded {dateTime(event.created_at)} · Run #{event.session_id} · Event #{event.id}
-                    </p>
-                    {tool && (
-                      <JsonBlock
-                        value={{
-                          arguments: event.data.input ?? event.data,
-                          result: result?.data ?? (event.kind !== "tool_start" ? event.data : undefined),
-                        }}
-                      />
-                    )}
-                    <Button size="xs" onClick={() => setInspect(event)}>
-                      Inspect original record
-                    </Button>
-                  </div>
-                )}
               </li>
             );
           })}
@@ -244,10 +216,10 @@ export function Transcript({ id, channel }: { id: string; channel: Channel }) {
         open={Boolean(inspect)}
         onOpenChange={(v) => !v && setInspect(null)}
         size="sheet"
-        title={`Recorded event #${inspect?.id ?? ""}`}
-        description="Original event metadata and data."
+        title={inspect ? (inspect.kind.startsWith("tool_") ? (inspect.tool_name ?? inspect.name ?? "Tool") : "Model reply") : "Step"}
+        description={inspect ? dateTime(inspect.created_at) : undefined}
       >
-        {inspect && <JsonBlock value={inspect} />}
+        {inspect && <EventSummary event={inspect} result={inspect.kind === "tool_start" ? ends.get(runKey(inspect)) : undefined} onOpenIntent={onOpenIntent} />}
       </Dialog>
     </section>
   );

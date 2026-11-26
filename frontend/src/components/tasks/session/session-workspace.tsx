@@ -1,14 +1,13 @@
 "use client";
 
 import { useRef, useState, type ReactNode } from "react";
-import { AlertCircle, Brain, CheckCircle2, History, Loader2, Plus, Bot, UserCircle } from "lucide-react";
+import { AlertCircle, Brain, CheckCircle2, Loader2, Plus, Bot, UserCircle } from "lucide-react";
 import { Button, Card, ErrorText } from "@/components/ui";
 import { taskRequest, useTaskPages, useTaskResource } from "@/lib/task-client";
 import { compactNumber, taskNodeTitle, taskState, type Conversation, type Node, type PageInfo, type Task } from "@/lib/task-types";
 import { cn } from "@/lib/utils";
 import { Transcript, type Channel } from "./transcript";
 import { MainChat } from "./main-chat";
-import { AuditLog } from "./audit-log";
 
 function WorkerState({ state }: { state: string }) {
   if (state === "done" || state === "completed") return <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" />;
@@ -49,7 +48,7 @@ function ChannelButton({ active, onClick, children, title }: { active: boolean; 
 
 /**
  * Session view: pick a channel on the left (MainAgent conversation, planner,
- * system audit, or one worker per intent) and follow its live transcript.
+ * or one worker per intent) and follow its live transcript.
  */
 export function SessionWorkspace({ id, task }: { id: string; task: Task }) {
   const [selected, setSelected] = useState("planner");
@@ -120,7 +119,6 @@ export function SessionWorkspace({ id, task }: { id: string; task: Task }) {
               </div>
             ))}
           </div>
-          <p className="mt-1 text-[10px] text-muted-foreground">Task total token usage</p>
         </div>
 
         <div role="tablist" aria-label="Agent sessions" aria-orientation="vertical" className="min-h-0 flex-1 divide-y divide-border overflow-y-auto">
@@ -149,12 +147,6 @@ export function SessionWorkspace({ id, task }: { id: string; task: Task }) {
           <Group icon={<Brain className="h-3.5 w-3.5" />} title="Planner">
             <ChannelButton active={selected === "planner"} onClick={() => setSelected("planner")}>
               Planner · Situation assessment
-            </ChannelButton>
-          </Group>
-
-          <Group icon={<History className="h-3.5 w-3.5" />} title="System audit">
-            <ChannelButton active={selected === "audit"} onClick={() => setSelected("audit")}>
-              System events · Audit history
             </ChannelButton>
           </Group>
 
@@ -203,10 +195,8 @@ export function SessionWorkspace({ id, task }: { id: string; task: Task }) {
       <Card key={selected} className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {mainId ? (
           <MainChat id={id} conversationId={mainId} title={mainIndex >= 0 ? `Main Agent · Session #${mainIndex + 1}` : "Main Agent"} />
-        ) : selected === "audit" ? (
-          <AuditLog id={id} />
         ) : (
-          <Transcript id={id} channel={channel} />
+          <Transcript id={id} channel={channel} onOpenIntent={(intent) => setSelected(`worker:${intent}`)} />
         )}
       </Card>
     </div>
