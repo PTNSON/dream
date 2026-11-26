@@ -82,7 +82,10 @@ def _parent_spec(atype: str, payload: dict) -> Optional[tuple[str, dict]]:
         host = urlparse(payload.get("url") or "").hostname or ""
         if not host:
             return None
-        return ("ip", {"ip": host}) if _is_ip(host) else ("subdomain", {"domain": host})
+        if _is_ip(host):
+            return ("ip", {"ip": host})
+        reg = _registrable(host)
+        return ("root_domain", {"domain": host}) if reg == host else ("subdomain", {"domain": host})
     if atype == "endpoint":
         return ("service", {"url": _origin(payload.get("url") or ""), "service_type": "http"})
     return None
@@ -214,6 +217,9 @@ class AssetMixin:
         local_companies = {row["company_id"] for row in await con.fetch(
             "SELECT company_id FROM task_scope WHERE exploration_id=$1 AND kind='company'",
             self.exp_id)}
+        fresh_mode = bool(await con.fetchval(
+            "SELECT 1 FROM task_scope WHERE exploration_id=$1 AND kind='asset_mode' AND value='fresh'",
+            self.exp_id))
         rows = await con.fetch(
             "SELECT a.id, a.type, a.key, a.payload, a.last_seen, a.company_id, "
             "EXISTS (SELECT 1 FROM exploration_anchors ea "
@@ -236,7 +242,7 @@ class AssetMixin:
                            asset["company_id"] in local_companies)
             asset["inherited"] = not local_scope and not asset["anchored"] and (
                 asset["in_scope"] or asset["context_anchored"])
-            if asset["context_anchored"] or asset["in_scope"]:
+            if asset["anchored"] or asset["context_anchored"] or (not fresh_mode and asset["in_scope"]):
                 targets.append(asset)
         return targets
 
@@ -342,7 +348,7 @@ class AssetMixin:
             task_ids)]
         typed = await con.fetch(
             "SELECT kind,value FROM task_scope WHERE exploration_id=ANY($1::bigint[]) AND kind IS NOT NULL "
-            "AND kind<>'company'", task_ids)
+            "AND kind NOT IN ('company', 'asset_mode')", task_ids)
         rows += [{"scope_rules": [{"kind": row["kind"], "value": row["value"]}]}
                  for row in typed]
         company = await con.fetch(

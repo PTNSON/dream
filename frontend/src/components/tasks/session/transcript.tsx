@@ -1,11 +1,11 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { AlertCircle, Check, Clock, Loader2, MessageSquareText, Wrench } from "lucide-react";
-import { Button, Checkbox, Dialog, Empty, ErrorText, StatusPill } from "@/components/ui";
+import { AlertCircle, Check, Loader2, MessageSquareText, Wrench } from "lucide-react";
+import { Button, Checkbox, Dialog, Empty, ErrorText } from "@/components/ui";
 import { EventSummary } from "./event-view";
 import { taskRequest } from "@/lib/task-client";
-import { compactNumber, dateTime, runtime, type AgentEvent, type PageInfo, type Task } from "@/lib/task-types";
+import { dateTime, type AgentEvent, type PageInfo, type Task } from "@/lib/task-types";
 import { excerpt, hasInvalidToolCalls, recordedText, runKey } from "@/lib/task-records";
 import { cn } from "@/lib/utils";
 
@@ -115,20 +115,6 @@ export function Transcript({ id, channel, onOpenIntent }: { id: string; channel:
             {meta.models.length === 1 ? meta.models[0] : "Multiple models"}
           </span>
         ) : null}
-        {meta?.usage && (
-          <span className="flex gap-3 text-[11px] text-muted-foreground">
-            <span>in <b className="text-foreground">{compactNumber(meta.usage.input_tokens)}</b></span>
-            <span>cache <b className="text-foreground">{compactNumber(meta.usage.cache_read_tokens)}</b></span>
-            <span>out <b className="text-foreground">{compactNumber(meta.usage.output_tokens)}</b></span>
-          </span>
-        )}
-        {meta?.started_at && (
-          <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground" title={`Started ${dateTime(meta.started_at)}`}>
-            <Clock className="h-3 w-3" />
-            {runtime(meta.started_at, meta.ended_at)}
-          </span>
-        )}
-        {meta?.state === "running" && <StatusPill value="running" />}
       </div>
       {events.error && (
         <div className="px-4 pt-2">

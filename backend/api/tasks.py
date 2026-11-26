@@ -1,4 +1,5 @@
 """Authenticated task creation and persistent execution admission (no UI required)."""
+from typing import Literal
 from fastapi import APIRouter, Depends, Request
 from pydantic import Field, StrictBool, StrictInt, field_validator
 
@@ -18,6 +19,7 @@ class CreateTask(Input):
     seed_first_intent: StrictBool = False
     source_task_ids: list[StrictInt] = Field(default_factory=list, max_length=8)
     company_ids: list[StrictInt] = Field(default_factory=list, max_length=32)
+    asset_mode: Literal['fresh', 'reuse'] = 'reuse'
 
     @field_validator('source_task_ids', 'company_ids', mode='before')
     @classmethod

@@ -102,9 +102,6 @@ export function SessionWorkspace({ id, task }: { id: string; task: Task }) {
         <div className="border-b border-border px-3 py-2.5">
           <div className="flex items-center justify-between">
             <span className="text-sm font-semibold">Sessions</span>
-            <span className={cn("text-[11px]", running ? "font-medium text-blue-600" : "text-muted-foreground")}>
-              {running ? "● Running" : "Saved history"}
-            </span>
           </div>
           <div className="mt-1.5 grid grid-cols-3 gap-1 text-center text-[11px] text-muted-foreground">
             {(

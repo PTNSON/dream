@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { ArrowDownUp, BookOpen, Bot, ListChecks, PanelLeftClose, PanelLeftOpen, Plug, Shield } from "lucide-react";
+import { ArrowDownUp, BookOpen, Bot, Globe, ListChecks, PanelLeftClose, PanelLeftOpen, Plug, Shield, Wrench } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 // Add entries here as other tabs are rebuilt.
@@ -12,6 +12,7 @@ const GROUPS = [
     title: "Features",
     items: [
       { href: "/tasks", label: "Tasks", icon: ListChecks },
+      { href: "/assets", label: "Assets", icon: Globe },
       { href: "/traffic", label: "Traffic", icon: ArrowDownUp },
       { href: "/guard", label: "Guard", icon: Shield },
     ],
@@ -22,6 +23,7 @@ const GROUPS = [
       { href: "/system/agents", label: "Agents", icon: Bot },
       { href: "/system/mcp", label: "MCP", icon: Plug },
       { href: "/system/skills", label: "Skills", icon: BookOpen },
+      { href: "/system/tools", label: "Tools", icon: Wrench },
     ],
   },
 ];

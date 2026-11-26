@@ -100,7 +100,7 @@ export function TaskDetail({ id }: { id: string }) {
               aria-selected={t.value === tab}
               onClick={() => select(t.value)}
               className={cn(
-                "whitespace-nowrap border-b-2 px-3 py-2 text-sm transition-colors",
+                "whitespace-nowrap border-b-2 px-2.5 py-2 text-sm transition-colors",
                 t.value === tab ? "border-brand font-medium text-brand" : "border-transparent text-muted-foreground hover:text-foreground",
               )}
             >

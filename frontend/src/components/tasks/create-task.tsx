@@ -72,6 +72,7 @@ export function CreateTask({
   const [workers, setWorkers] = useState("1");
   const [start, setStart] = useState(false);
   const [sources, setSources] = useState<string[]>([]);
+  const [assetMode, setAssetMode] = useState<"fresh" | "reuse">("fresh");
   const [companies, setCompanies] = useState<Company[]>([]);
   const [companyIds, setCompanyIds] = useState<string[]>([]);
   const [pending, setPending] = useState(false);
@@ -100,7 +101,8 @@ export function CreateTask({
           workers: Number(workers),
           start,
           source_task_ids: sources,
-          company_ids: companyIds,
+          asset_mode: assetMode,
+          company_ids: assetMode === "reuse" ? companyIds : [],
         }),
       });
       onOpenChange(false);
@@ -168,19 +170,39 @@ export function CreateTask({
           />
         </Field>
         <Field
-          label="Companies in scope"
-          hint={companyIds.length ? `${companyIds.length} selected` : "Optional"}
-          help="Assets and scope rules of selected companies become this task's scope context."
+          label="Asset discovery mode"
+          help={
+            assetMode === "fresh"
+              ? "Start with an empty Asset graph and discover endpoints from scratch. Still deduplicates into the global Assets inventory."
+              : "Preload previously discovered endpoints matching this task's scope or selected companies as Untested."
+          }
         >
-          <PickList
-            items={companies}
-            selected={companyIds}
-            label={(c) => c.name}
-            onToggle={toggle(setCompanyIds)}
-            placeholder="Search company name"
-            empty="No companies yet — create them in Assets → Companies."
+          <Select
+            value={assetMode}
+            onChange={(e) => setAssetMode(e.target.value as "fresh" | "reuse")}
+            disabled={pending}
+            options={[
+              { value: "fresh", label: "Fresh discovery (empty Asset graph, discover from scratch)" },
+              { value: "reuse", label: "Reuse known assets (preload from ASM / Companies)" },
+            ]}
           />
         </Field>
+        {assetMode === "reuse" && (
+          <Field
+            label="Companies in scope"
+            hint={companyIds.length ? `${companyIds.length} selected` : "Optional"}
+            help="Assets and scope rules of selected companies are preloaded into this task's scope."
+          >
+            <PickList
+              items={companies}
+              selected={companyIds}
+              label={(c) => c.name}
+              onToggle={toggle(setCompanyIds)}
+              placeholder="Search company name"
+              empty="No companies yet — create them in Assets → Companies."
+            />
+          </Field>
+        )}
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
           <Checkbox checked={start} onChange={setStart} disabled={pending} label="Start after creating" />
           <div className="flex gap-2">

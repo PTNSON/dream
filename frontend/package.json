@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev -p 8386",
+    "dev": "next dev --turbopack -p 8386",
     "build": "next build",
     "start": "next start -p 8386"
   },
@@ -24,6 +24,7 @@
     "class-variance-authority": "0.7.1",
     "clsx": "2.1.1",
     "date-fns": "4.1.0",
+    "echarts": "^6.1.0",
     "lossless-json": "4.3.3",
     "lucide-react": "0.471.1",
     "next": "^15.5.28",
