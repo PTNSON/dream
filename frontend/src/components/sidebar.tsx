@@ -13,7 +13,7 @@ const GROUPS = [
     items: [
       { href: "/tasks", label: "Tasks", icon: ListChecks },
       { href: "/traffic", label: "Traffic", icon: ArrowDownUp },
-      { href: "/system/guard", label: "Guard", icon: Shield },
+      { href: "/guard", label: "Guard", icon: Shield },
     ],
   },
   {

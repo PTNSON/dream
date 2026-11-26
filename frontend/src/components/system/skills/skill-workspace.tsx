@@ -164,9 +164,6 @@ export function SkillWorkspace({ name }: { name: string }) {
           </div>
           <p className="mt-0.5 text-sm text-muted-foreground">{skill.description || "No description"}</p>
         </div>
-        <Button variant="danger-outline" disabled={busy} onClick={() => setPending({ kind: "delete" })}>
-          <Trash2 className="h-3.5 w-3.5" /> Delete skill
-        </Button>
       </header>
 
       <div className="flex min-h-0 flex-1">
