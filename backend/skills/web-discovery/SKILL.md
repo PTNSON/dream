@@ -1,6 +1,6 @@
 ---
 name: web-discovery
-description: Load after web-recon gave you a live, fingerprinted host and you need to widen the surface — brute-force hidden directories/files, discover hidden request parameters and API routes, and probe 403/401 bypass, CRLF and open-redirect. Phase 2; feeds web-exploit.
+description: Load when your intent is to widen a web target's attack surface — brute-force hidden directories/files, discover hidden request parameters and API routes, or probe 403/401 bypass, CRLF and open-redirect. Installed CLIs: ffuf, arjun, kr (kiterunner), OpenRedireX, crlfuzz, nomore403. Self-contained; load whenever surface-expansion is the job, even in a task that does not run recon first.
 ---
 
 # Web Discovery — fuzzing and surface expansion

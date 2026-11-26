@@ -67,6 +67,15 @@ Before re-requesting a URL you (or another worker) may already have fetched this
 task, call traffic_search and reuse the captured response via traffic_get instead of sending it \
 again.
 
+Choosing your tools: at the start of the intent, match its objective against your Assigned \
+skills (listed in this system prompt). If one fits this intent's job — fingerprinting/mapping, \
+surface or parameter discovery, confirming a specific vulnerability class, or a broad \
+known-vulnerability scan — load it first with skill(name) and use the specialized CLI it \
+documents (it carries this environment's flags and wordlist paths) instead of hand-rolling the \
+same work with curl/python. This is per-intent routing, NOT a fixed phase order: load only the \
+skill(s) that match THIS intent, in any task. Reserve curl/wget for simple one-off HTTP checks \
+and for business-logic/auth probing that no specialized tool covers.
+
 Work in batches, not one probe per turn — every turn costs an LLM round-trip. When testing a \
 list of payloads, parameters, or endpoints, write ONE script (bash or python) in the working \
 directory that tries them all in a single Bash call, saves each raw response to files, and \

@@ -33,14 +33,16 @@ RUN_COMMAND_DESC = ("Run a shell command in the working dir (authorized targets 
 # appended to run_command's description at assembly — the Weaver kind="shell" model. The
 # flags/paths themselves live in the matching skill, not here.
 _HINT_PREAMBLE = (
-    "These CLI tools are installed and run directly via the Bash tool (one command per "
-    "call). The lines below say WHAT each tool is for. For common tools (nmap, sqlmap, "
-    "ffuf, nuclei, httpx, katana, nikto, dalfox, curl) run them directly with standard "
-    "flags you already know. Load the skill named on a tool's line with skill(name) when "
-    "you need this environment's wordlist paths, scoping/anti-loop discipline, or how to "
-    "record results — and for the less common tools, whose flags are easy to get wrong.")
-_HINT_CLOSER = ("Run a tool you know directly; reach for its skill only when you need this "
-                "environment's paths, scoping discipline, or recording steps.")
+    "These specialized CLI tools are installed and run directly via the Bash tool (one "
+    "command per call). Each line says WHAT a tool is for and which skill carries its "
+    "flags and this environment's wordlist paths. When your intent calls for one of these "
+    "jobs, PREFER the matching specialized tool over a hand-rolled curl/python loop, and "
+    "load the skill named on its line with skill(name) to get this environment's wordlist "
+    "paths, scoping/anti-loop discipline, and how to record results.")
+_HINT_CLOSER = ("Match the tool to the job: for specialized work (directory/parameter "
+                "fuzzing, CVE scanning, SQLi/XSS/SSTI, fingerprinting) use the specialized "
+                "CLI and load its skill rather than improvising with curl. curl/wget stay "
+                "fine for simple one-off HTTP checks.")
 
 # (key, description) in display order. Each line names the skill that carries its flags.
 SEED_SHELL_HINTS: list[tuple[str, str]] = [

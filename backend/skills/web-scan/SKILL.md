@@ -1,6 +1,6 @@
 ---
 name: web-scan
-description: Load for a broad known-vulnerability pass over a fingerprinted host — CVE/template scanning, web-server misconfiguration, JWT weaknesses, or recovering a GraphQL schema. Broad but noisy; run alongside the targeted web-exploit tools and confirm every hit before reporting.
+description: Load when your intent is a broad known-vulnerability pass over a web target — CVE/template scanning, web-server misconfiguration, JWT weaknesses, or recovering a GraphQL schema. Installed CLIs: nuclei, nikto, jwt_tool, clairvoyance. Broad but noisy; confirm every hit before reporting. Self-contained; load whenever this kind of sweep is the job, independent of any earlier task.
 ---
 
 # Web Scan — broad vulnerability and misconfiguration sweep

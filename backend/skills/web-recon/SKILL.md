@@ -1,6 +1,6 @@
 ---
 name: web-recon
-description: Load FIRST when you reach a web target — confirm it is alive, fingerprint its stack/CMS/server, detect a WAF, audit TLS, then crawl and mine its JavaScript for endpoints. Phase 1; its output drives web-discovery, web-exploit and web-scan.
+description: Load when your intent is to understand or map a web target — confirm it is alive, fingerprint its stack/CMS/server, detect a WAF, audit TLS, or crawl and mine its JavaScript for endpoints. Installed CLIs: httpx, whatweb, wafw00f, testssl.sh, corsy, katana, jsluice. Self-contained; load whenever recon/fingerprinting/mapping is the job, independent of any earlier task.
 ---
 
 # Web Recon — fingerprinting and attack-surface mapping
