@@ -285,10 +285,20 @@ class ExplorationMixin:
         return nid
 
     async def report_finding(self, intent_id: int, title: str, detail: str = "",
-                            severity: str = "", poc: str = "",
+                            severity: str = "", poc: str = "", cvss_vector: str = "",
                             asset_ids: Optional[list[int]] = None,
                             traffic_refs: Optional[list[dict]] = None,
                             trace_refs: Optional[list[dict]] = None) -> int:
+        # A CVSS 3.1 base vector is authoritative: severity is derived from the score,
+        # never from the free-text label. An invalid vector rejects the whole report.
+        payload = {"title": title, "detail": detail, "severity": severity, "poc": poc}
+        if cvss_vector and cvss_vector.strip():
+            from ..cvss import evaluate, CvssError
+            try:
+                scored = evaluate(cvss_vector)
+            except CvssError as exc:
+                raise ValueError(f"cvss_vector is not a valid CVSS 3.1 base vector: {exc}")
+            payload.update(cvss_vector=scored["vector"], cvss_score=scored["score"], severity=scored["severity"])
         async with self.pool.acquire() as con:
             async with con.transaction():
                 assets = await self._result_assets(con, intent_id, asset_ids)
@@ -296,7 +306,7 @@ class ExplorationMixin:
                     "INSERT INTO exploration_nodes(exploration_id, kind, payload, state) "
                     "VALUES($1,'finding',$2,'confirmed') RETURNING id",
                     self.exp_id,
-                    scrub({"title": title, "detail": detail, "severity": severity, "poc": poc}),
+                    scrub(payload),
                 )
                 if intent_id:
                     await self._add_edge(con, intent_id, nid, "yields")
@@ -305,6 +315,35 @@ class ExplorationMixin:
                 if traffic_refs is not None or trace_refs is not None:
                     await self._bind_finding_evidence(con, nid, traffic_refs, trace_refs)
         return nid
+
+    async def set_finding_cvss(self, finding_id: int, cvss_vector: str) -> dict:
+        """Operator override: re-score a finding from an edited CVSS 3.1 vector.
+
+        An empty vector clears the CVSS fields (severity reverts to whatever label was stored).
+        """
+        from ..cvss import evaluate, CvssError
+        scored = None
+        if cvss_vector and cvss_vector.strip():
+            try:
+                scored = evaluate(cvss_vector)
+            except CvssError as exc:
+                raise ValueError(f"cvss_vector is not a valid CVSS 3.1 base vector: {exc}")
+        async with self.pool.acquire() as con, con.transaction():
+            row = await con.fetchrow(
+                "SELECT payload FROM exploration_nodes WHERE id=$1 AND exploration_id=$2 AND kind='finding' FOR UPDATE",
+                finding_id, self.exp_id)
+            if not row:
+                raise ValueError("finding not found in this task")
+            payload = dict(row["payload"] or {})
+            if scored is None:
+                payload.pop("cvss_vector", None)
+                payload.pop("cvss_score", None)
+            else:
+                payload.update(cvss_vector=scored["vector"], cvss_score=scored["score"], severity=scored["severity"])
+            await con.execute(
+                "UPDATE exploration_nodes SET payload=$3, updated_at=now() WHERE id=$1 AND exploration_id=$2",
+                finding_id, self.exp_id, scrub(payload))
+        return {"finding_id": str(finding_id), **(scored or {"vector": None, "score": None, "severity": payload.get("severity")})}
 
     async def facts_yielded(self, intent_id: int) -> list[int]:
         async with self.pool.acquire() as con:

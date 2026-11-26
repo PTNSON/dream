@@ -11,6 +11,7 @@ const getPaths = new RegExp(
 const postPaths = new RegExp(
   `^${id}/(?:start|pause|resume|stop|report-jobs|scope|assets|companies|chat/conversations|chat/messages|chat/stop|findings/${id}/(?:report|retests|evidence)|traffic/resend)$`,
 );
+const putPaths = new RegExp(`^${id}/findings/${id}/cvss$`);
 const deletePaths = new RegExp(`^${id}/(?:queue|assets/${id}|companies/${id}|scope/${id}|findings/${id}/evidence/${id})$`);
 
 export function taskBackendPath(parts: string[], method: string) {
@@ -26,6 +27,7 @@ export function taskBackendPath(parts: string[], method: string) {
   if (
     (method === "GET" && getPaths.test(route)) ||
     (method === "POST" && postPaths.test(route)) ||
+    (method === "PUT" && putPaths.test(route)) ||
     (method === "DELETE" && deletePaths.test(route))
   )
     return `/api/tasks/${route}`;
@@ -116,7 +118,7 @@ export async function proxyTask(request: NextRequest, parts: string[]) {
         url.searchParams.set(key, value);
     }
     let body: string | undefined;
-    if (request.method === "POST") {
+    if (request.method === "POST" || request.method === "PUT") {
       const text = await request.text();
       if (text.length > 230000)
         return NextResponse.json(

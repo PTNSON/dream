@@ -129,7 +129,6 @@ export function TaskFindings({ id }: { id: string }) {
                   <span className={cn("text-xs font-medium", l.text)}>{l.label}</span>
                 </div>
                 <div className="mt-1 text-2xl font-semibold tabular-nums">{c.total}</div>
-                <div className="text-[11px] text-muted-foreground">{c.confirmed} confirmed</div>
               </button>
             );
           })}

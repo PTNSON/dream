@@ -32,7 +32,11 @@ evidence (request/response or command output). Version/fingerprint-to-CVE matche
 parameters, vulnerability databases, changelogs, or code diffs are not confirmation. Never \
 substitute CVE lookup or patch comparison for triggering the issue. If suspicious but not triggered, \
 use record_fact with confidence=inferred, explain the suspicion and failure to trigger, and leave it \
-for the planner.
+for the planner. When you report_finding, always pass a CVSS 3.1 base vector \
+(cvss_vector="CVSS:3.1/AV:/AC:/PR:/UI:/S:/C:/I:/A:") that reflects what you actually achieved this \
+run, not the worst theoretical case; severity is computed from it, and an invalid vector \
+is rejected. Judge each metric from your evidence: AV network/adjacent/local/physical, AC low/high, \
+PR none/low/high, UI none/required, S unchanged/changed, and C/I/A impact high/low/none.
 
 Finding evidence binding is optional, as in Weaver. After inspecting traffic_search/traffic_get,
 pass traffic_refs=[{traffic_id,role,note}] to report_finding in reproduction order. Roles are

@@ -1,11 +1,13 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
-import { ChevronRight, FileText, Globe, Terminal } from "lucide-react";
-import { Button, ErrorText, MarkdownView, SeverityBadge, StatusPill } from "@/components/ui";
-import { useTaskResource } from "@/lib/task-client";
+import { ChevronRight, FileText, Globe, Pencil, ShieldAlert, Terminal } from "lucide-react";
+import { toast } from "sonner";
+import { Button, ErrorText, MarkdownView, SeverityBadge, Select, StatusPill } from "@/components/ui";
+import { taskRequest, useTaskResource } from "@/lib/task-client";
 import { dateTime, taskNodeSeverity, type Node } from "@/lib/task-types";
 import { displayAuthority, pathOf, requestHead, responseHead, type Message } from "@/lib/traffic";
+import { METRICS, SEVERITY_COLOR, evaluate, normalizeVector, type MetricKey, type Vector } from "@/lib/cvss";
 import { cn } from "@/lib/utils";
 import { MethodTag, StatusTag } from "../traffic/shared";
 
@@ -29,7 +31,7 @@ const ROLE: Record<string, { label: string; tone: string }> = {
   supporting: { label: "Supporting", tone: "bg-blue-50 text-blue-700 ring-blue-200" },
 };
 // Payload fields already shown elsewhere in this panel.
-const SHOWN = new Set(["title", "summary", "detail", "description", "severity", "poc", "report", "proof", "asset_ids"]);
+const SHOWN = new Set(["title", "summary", "detail", "description", "severity", "poc", "report", "proof", "asset_ids", "cvss_vector", "cvss_score"]);
 const humanize = (key: string) => key.replaceAll("_", " ").replace(/^./, (c) => c.toUpperCase());
 
 function Section({ title, children, extra }: { title: string; children: ReactNode; extra?: ReactNode }) {
@@ -79,6 +81,14 @@ export function FindingDetail({ id, node }: { id: string; node: Node }) {
         {evidence.data?.report_status && <span className="text-xs text-muted-foreground">· report {evidence.data.report_status}</span>}
       </div>
       <ErrorText message={detail.error} />
+
+      <CvssPanel
+        id={id}
+        findingId={node.id}
+        vector={typeof payload.cvss_vector === "string" ? payload.cvss_vector : ""}
+        score={typeof payload.cvss_score === "number" ? payload.cvss_score : null}
+        onSaved={detail.reload}
+      />
 
       <Section title="Description">
         {description ? <MarkdownView value={description} /> : <p className="text-sm text-muted-foreground">No description recorded.</p>}
@@ -223,4 +233,127 @@ function safeHost(url: string) {
   } catch {
     return url;
   }
+}
+
+const DEFAULT_VECTOR: Vector = { AV: "N", AC: "L", PR: "N", UI: "N", S: "U", C: "H", I: "H", A: "H" };
+
+/** CVSS 3.1 score for the finding, with an operator override editor. */
+function CvssPanel({ id, findingId, vector, score, onSaved }: { id: string; findingId: string; vector: string; score: number | null; onSaved: () => void }) {
+  const current = evaluate(vector);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState<Vector>(current?.metrics ?? DEFAULT_VECTOR);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const preview = evaluate(normalizeVector(draft))!;
+
+  async function save(clear = false) {
+    setBusy(true);
+    setError(null);
+    try {
+      await taskRequest(`/${id}/findings/${findingId}/cvss`, { method: "PUT", body: JSON.stringify({ cvss_vector: clear ? "" : normalizeVector(draft) }) });
+      toast.success(clear ? "CVSS cleared" : `CVSS updated — ${preview.score} ${preview.severity}`);
+      setEditing(false);
+      onSaved();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not save the CVSS vector.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Section
+      title="CVSS 3.1"
+      extra={
+        !editing && (
+          <button
+            className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+            onClick={() => {
+              setDraft(current?.metrics ?? DEFAULT_VECTOR);
+              setError(null);
+              setEditing(true);
+            }}
+          >
+            <Pencil className="h-3 w-3" /> {current ? "Adjust" : "Set score"}
+          </button>
+        )
+      }
+    >
+      {!editing ? (
+        current ? (
+          <div className="space-y-3 rounded-lg border border-border p-4">
+            <div className="flex items-center gap-4">
+              <div className={cn("flex h-14 w-14 shrink-0 flex-col items-center justify-center rounded-lg text-white", SEVERITY_COLOR[current.severity].split(" ")[1])}>
+                <span className="text-xl font-bold leading-none">{current.score.toFixed(1)}</span>
+              </div>
+              <div className="min-w-0">
+                <p className={cn("text-sm font-semibold uppercase", SEVERITY_COLOR[current.severity].split(" ")[0])}>{current.severity}</p>
+                <code className="break-all text-xs text-muted-foreground">{current.vector}</code>
+              </div>
+            </div>
+            <dl className="grid grid-cols-2 gap-x-4 gap-y-1.5 sm:grid-cols-4">
+              {METRICS.map((m) => (
+                <div key={m.key} className="min-w-0">
+                  <dt className="truncate text-[10px] uppercase tracking-wide text-muted-foreground" title={m.name}>
+                    {m.name}
+                  </dt>
+                  <dd className="truncate text-xs font-medium">{(m.values as Record<string, string>)[current.metrics[m.key as MetricKey]]}</dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+        ) : (
+          <div className="flex items-center gap-2 rounded-lg border border-dashed border-border px-4 py-3 text-sm text-muted-foreground">
+            <ShieldAlert className="h-4 w-4" /> No CVSS score — severity shown is the agent's label{score !== null ? ` (${score})` : ""}.
+          </div>
+        )
+      ) : (
+        <div className="space-y-3 rounded-lg border border-brand/40 bg-brand-subtle/30 p-4">
+          <div className="flex items-center gap-3">
+            <div className={cn("flex h-12 w-12 shrink-0 flex-col items-center justify-center rounded-lg text-white", SEVERITY_COLOR[preview.severity].split(" ")[1])}>
+              <span className="text-lg font-bold leading-none">{preview.score.toFixed(1)}</span>
+            </div>
+            <div>
+              <p className={cn("text-sm font-semibold uppercase", SEVERITY_COLOR[preview.severity].split(" ")[0])}>{preview.severity}</p>
+              <code className="break-all text-[11px] text-muted-foreground">{preview.vector}</code>
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            {METRICS.map((m) => (
+              <label key={m.key} className="block text-xs">
+                <span className="mb-0.5 block truncate text-muted-foreground" title={m.name}>
+                  {m.name}
+                </span>
+                <Select
+                  aria-label={m.name}
+                  className="h-8 w-full text-xs"
+                  value={draft[m.key as MetricKey]}
+                  onChange={(e) => setDraft((d) => ({ ...d, [m.key]: e.target.value }))}
+                  options={Object.entries(m.values).map(([v, label]) => ({ value: v, label: `${label} (${v})` }))}
+                />
+              </label>
+            ))}
+          </div>
+          <ErrorText message={error} />
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {current ? (
+              <Button size="xs" variant="ghost" disabled={busy} onClick={() => void save(true)}>
+                Clear score
+              </Button>
+            ) : (
+              <span />
+            )}
+            <div className="flex gap-2">
+              <Button size="sm" disabled={busy} onClick={() => setEditing(false)}>
+                Cancel
+              </Button>
+              <Button size="sm" variant="primary" loading={busy} onClick={() => void save()}>
+                Save
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+    </Section>
+  );
 }

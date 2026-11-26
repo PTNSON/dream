@@ -204,11 +204,12 @@ def make_worker_graph_tools(store: Store, intent_id: int, worker: str,
         return f"fact #{nid} recorded"
 
     async def report_finding(title: str, detail: str = "", severity: str = "", poc: str = "",
+                            cvss_vector: str = "",
                             asset_ids: Optional[list[StrictInt]] = None,
                             traffic_refs: Optional[list[TrafficRef]] = None,
                             trace_refs: Optional[list[TraceRef]] = None) -> str:
         try:
-            nid = await store.report_finding(intent_id, title, detail, severity, poc,
+            nid = await store.report_finding(intent_id, title, detail, severity, poc, cvss_vector,
                                              asset_ids=asset_ids, traffic_refs=ref_dicts(traffic_refs),
                                              trace_refs=ref_dicts(trace_refs))
         except ValueError as exc:
@@ -254,11 +255,16 @@ def make_worker_graph_tools(store: Store, intent_id: int, worker: str,
                         "asset_ids or insert_asset's returned ID. Omitted/null or [] creates no asset "
                         "anchors; IDs must already belong to this task. Do not copy all intent assets blindly."),
         StructuredTool.from_function(coroutine=report_finding, name="report_finding",
-            description="Report a confirmed, reproduced issue with evidence/PoC. Pass asset_ids for only "
-                        "the affected assets, from your intent's asset_ids or insert_asset's returned ID. "
-                        "Omitted/null or [] creates no asset anchors; IDs must already belong to this task. "
-                        "Optionally bind inspected traffic_refs/trace_refs in reproduction order; see bind_finding_evidence. "
-                        "Traffic is optional; do not guess IDs or repeat probes just for capture."),
+            description="Report a confirmed, reproduced issue with evidence/PoC. Pass a cvss_vector: a CVSS "
+                        "3.1 base vector string 'CVSS:3.1/AV:/AC:/PR:/UI:/S:/C:/I:/A:' — AV (attack vector) "
+                        "N/A/L/P, AC (complexity) L/H, PR (privileges) N/L/H, UI (user interaction) N/R, S "
+                        "(scope) U/C, and C/I/A (confidentiality/integrity/availability impact) H/L/N. Severity "
+                        "is computed from it, so set the metrics to match what you actually achieved; an invalid "
+                        "vector rejects the report. Pass asset_ids for only the affected assets, from your "
+                        "intent's asset_ids or insert_asset's returned ID. Omitted/null or [] creates no asset "
+                        "anchors; IDs must already belong to this task. Optionally bind inspected traffic_refs/"
+                        "trace_refs in reproduction order; see bind_finding_evidence. Traffic is optional; do "
+                        "not guess IDs or repeat probes just for capture."),
         StructuredTool.from_function(coroutine=search_worker_traces, name="search_worker_traces",
             description="Search other workers' stored observations in THIS task before repeating work. "
                         "Use returned node_id and id with get_worker_trace for full stored details."),
