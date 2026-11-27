@@ -20,15 +20,16 @@ from .interception import intercept_tool_calls
 from .mcp_runtime import DeferredGate
 
 
-# Capability/base tools — Dream's analogue of Weaver's SDK DefaultTools. Produced by
+# Capability/base tools — Dream's base/capability tool set. Produced by
 # make_shell_tools / make_web_tools / make_fs_tools and attached per role by candidate_tools.
 # They are ALWAYS available to a role that has them (never filtered by a tools-table binding),
 # so they are NOT seeded into registry_tools and never appear in the System tools catalog —
-# the catalog holds only domain/orchestration tools. Mirrors Weaver assembly.go (a tool with
+# the catalog holds only domain/orchestration tools. (a tool with
 # no DB row passes through untouched) and toolcatalog.go (DefaultTools excluded from the seed).
 BASE_TOOL_NAMES = frozenset({
     'Bash', 'sleep',                                   # make_shell_tools
-    'WebFetch', 'web_search',                          # make_web_tools (no http_request — Weaver parity)
+    'TaskOutput', 'TaskStop',                          # make_shell_tools (background jobs)
+    'WebRequest', 'web_search',                        # make_web_tools (unified scope-checked HTTP tool)
     'Read', 'Write', 'Edit', 'LS',                     # make_fs_tools
     'Glob', 'Grep',                                    # make_fs_tools (full)
 })
@@ -42,7 +43,7 @@ def candidate_tools(store, role, workdir, finding_id=None):
         return tools.make_goals_tools(store)
     if role == 'reporter':
         return tools.make_reporter_tools(store, finding_id)
-    common = tools.default_tools(store, None, workdir, full=role in ('planner', 'custom'))
+    common = tools.default_tools(store, None, workdir, full=role in ('planner', 'custom'), role=role)
     if role == 'worker':
         return common + tools.make_worker_graph_tools(store, 0, 'catalogue', workdir=workdir)
     if role == 'retester':
@@ -123,7 +124,7 @@ def locked_mcp_names(tools, locked_server_keys):
 def _history_skill_calls(inputs):
     """Skill names previously loaded in a resumed conversation.
 
-    Mirrors Weaver's seedUnlockFromHistory (deferred.go C2): each graph rebuild
+    On each graph rebuild
     starts with a fresh gate, so replay past skill() calls to keep their MCP
     tools unlocked across Resume. inputs['messages'] holds the full history on
     resume (worker_resume_input), an empty list on a fresh run.
@@ -192,11 +193,11 @@ class RuntimeAgent:
         model = get_profile_model(profile) if profile else self.model
         if model is None:
             raise self.model_error or ValueError('no model configured')
-        # Base tools pass through regardless of binding (Weaver: no DB row → always available);
+        # Base tools pass through regardless of binding;
         # domain tools survive only if bound to this agent. skill is wired separately.
         selected = [t for t in self.candidates
                     if (t.name in BASE_TOOL_NAMES or t.name in cfg['tools']) and t.name != 'skill']
-        # Custom tools live in one table (Weaver parity). kind='shell' rows are non-callable CLI
+        # Custom tools live in one table. kind='shell' rows are non-callable CLI
         # hints appended to run_command's description (copy the tool so the shared candidate keeps
         # its base text); command/script/http are callable and self-gate via Guard/scope.
         custom = cfg.get('custom_tools') or []
@@ -286,7 +287,7 @@ class RuntimeAgent:
             # unbound (names hidden) until the providing skill is loaded, at
             # which point their payload placeholders are bound. All bound MCP
             # tools carry only the tiny payload schema — real schemas never
-            # enter the prompt (Weaver-style names-only).
+            # enter the prompt (names-only).
             bound = [t for t in hardened if t.name not in locked_mcp_names(hardened, gate.locked)]
             return model.bind_tools(bound)
 

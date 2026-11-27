@@ -49,7 +49,7 @@ class ReportMixin:
                 if evidence_version is not None and evidence_version != node['evidence_version']:
                     raise ValueError('finding evidence changed; reread the evidence and regenerate the report; '
                                      'do not just replace the version number')
-                # Weaver compatibility: omitted versions remain writable, but are
+                # Back-compat: omitted versions remain writable, but are
                 # unversioned when bindings exist, never labeled current by guessing.
                 version = evidence_version if evidence_version is not None else (
                     0 if node['evidence_version'] == 0 else -1)

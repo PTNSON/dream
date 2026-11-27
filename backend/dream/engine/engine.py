@@ -21,7 +21,7 @@ from typing import Callable
 from langchain_core.messages import HumanMessage
 from langgraph.errors import GraphRecursionError
 
-from .. import agents, prompts, proxy as proxymod, skillkit
+from .. import agents, bgtasks, prompts, proxy as proxymod, skillkit
 from ..config import CONFIG
 from ..budgets import recursion_limit
 from ..agent_logging import invoke_agent
@@ -97,7 +97,7 @@ class Engine:
         self._planner_task: asyncio.Task | None = None
         self._infra_failures = 0
         self._infra_tripped = False
-        # Background cold-graph compaction (Weaver minor/major): maintain runs sync per
+        # Background cold-graph compaction (minor/major): maintain runs sync per
         # round; the LLM fold runs off the hot path, one at a time, with a cooldown.
         self._compactor = ColdCompactor(
             store, params=ColdParams(r=CONFIG.cold_fold_rounds, k=max(2, CONFIG.cold_fold_min)),
@@ -242,6 +242,8 @@ class Engine:
                 await self._run()
             finally:
                 self._control.stopped = True
+                # The planner's book (no owning intent, so it never holds background jobs).
+                bgtasks.close_dir(self._taskdir)
 
     async def _run(self) -> None:
         self._constraints = await self.store.constraint_block()
@@ -369,6 +371,9 @@ class Engine:
                     await self.store.cas_intent_state(iid, 'open', 'done', blocked_reason='recovered completed checkpoint')
             except (ValueError, asyncio.TimeoutError) as error:
                 raise RecoveryRequired(f'cannot read checkpoint for intent #{iid}; use the original runtime and database') from error
+            finally:
+                # This agent only read the checkpoint; a later run of the intent opens its own book.
+                bgtasks.close_dir(self._intent_dir(iid))
 
     async def retest(self, finding_id: int, notes: str = '') -> list | None:
         if current_owner() is not None and current_owner().store is not self.store:
@@ -419,8 +424,11 @@ class Engine:
             log.exception('[retester] finding #%d failed; recording cannot_confirm', finding_id)
         finally:
             control.stopped = True
-            async with asyncio.timeout(5):
-                await self.store.finalize_retest(finding_id, sessions[0] if sessions else None, interruption)
+            try:
+                await bgtasks.close_dir_and_wait(os.path.join(self._taskdir, f"retest{finding_id}"))
+            finally:
+                async with asyncio.timeout(5):
+                    await self.store.finalize_retest(finding_id, sessions[0] if sessions else None, interruption)
         return await self.store.list_retests(finding_id)
 
     # ---- loops -----------------------------------------------------------
@@ -446,7 +454,7 @@ class Engine:
     async def _complete_goals(self) -> bool:
         if not await self.store.complete_if_goals_met():
             return False
-        # Match Weaver: save success, close admission and cancel active workers
+        # save success, close admission and cancel active workers
         # immediately, without waiting for the frontier or the terminal poll.
         self._stop_execution("all goals met")
         log.info("task %s complete (all goals met)", self.store.exp_id)
@@ -566,7 +574,7 @@ class Engine:
 
         self._round = await self.store.bump_round()
         # cold-graph: sync maintain (stamp/clear hot-cold) before we read the overview, then
-        # trigger background LLM compaction (Weaver minor/major) off the planner hot path.
+        # trigger background LLM compaction (minor/major) off the planner hot path.
         try:
             stats = await self.store.cold_maintain(
                 self._round, CONFIG.cold_fold_rounds, CONFIG.cold_fold_min, CONFIG.cold_fold_max)
@@ -716,7 +724,10 @@ class Engine:
             log.exception("[%s] intent #%d errored", name, iid)
             await self._record_infrastructure_failure(e)
         finally:
-            await self._save_intent_state(name, intent, state, reason)
+            try:
+                await bgtasks.close_dir_and_wait(self._intent_dir(iid))
+            finally:
+                await self._save_intent_state(name, intent, state, reason)
 
     def _interrupted_state(self) -> tuple[str, str]:
         if self._stop_reason == "all goals met":

@@ -20,13 +20,17 @@ def _observation(row):
             pass
     usable = normal = negative_test = False
     if isinstance(output, dict) and not output.get('error') and not output.get('blocked'):
-        if row['name'] in ('WebFetch', 'http_request', 'web_fetch'):  # new + legacy event names
+        if row['name'] in ('WebRequest', 'WebFetch', 'http_request', 'web_fetch'):  # new + legacy event names
             status = output.get('status')
             usable = type(status) is int and 100 <= status <= 599
             normal = usable and 200 <= status < 300
             negative_test = usable and status < 500 and status != 429
         elif row['name'] in ('Bash', 'run_command'):
             usable = type(output.get('exit_code')) is int and output.get('timed_out') is False
+            normal = negative_test = usable and output['exit_code'] == 0
+        elif row['name'] in ('TaskOutput', 'TaskStop'):
+            # A background Bash run: only a command that exited by itself is a finished probe.
+            usable = type(output.get('exit_code')) is int and output.get('status') == 'exited'
             normal = negative_test = usable and output['exit_code'] == 0
     return {'id': row['id'], 'tool': row['name'], 'input': row['input'], 'output': output,
             'usable': usable, 'normal_control': normal, 'negative_test_completed': negative_test}
@@ -63,7 +67,8 @@ class RetestMixin:
             "FROM agent_events e JOIN agent_events s ON s.session_id=e.session_id "
             "AND s.run_id=e.run_id AND s.kind='tool_start' "
             "WHERE e.session_id=$1 AND e.kind='tool_end' "
-            "AND s.name IN ('WebFetch','Bash','http_request','web_fetch','run_command') ORDER BY e.id", session_id)
+            "AND s.name IN ('WebRequest','WebFetch','Bash','TaskOutput','TaskStop','http_request','web_fetch','run_command') "
+            "ORDER BY e.id", session_id)
         return [_observation(r) for r in rows]
 
     async def retest_observations(self, finding_id: int, session_id: int) -> list[dict]:

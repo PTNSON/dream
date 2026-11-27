@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 
-def _kill_command(proc):
+def kill_command(proc):
     if os.name == "nt":
         # Killing the supervisor closes its job handle, which kills its whole tree.
         if proc.returncode is None:
@@ -24,7 +24,11 @@ def _kill_command(proc):
             pass
 
 
-async def run_shell(command: str, workdir: str, env: dict | None, timeout: float) -> tuple:
+async def spawn_command(command: str, workdir: str, env: dict | None):
+    """Start one command in its own process group, stdout+stderr on a single pipe."""
+    # Unbuffered child stdout: a timeout kill then still yields the partial output
+    # (Python fully buffers stdout when it is a pipe, losing the last chunk otherwise).
+    env = {**(env if env is not None else os.environ), "PYTHONUNBUFFERED": "1"}
     kwargs = dict(cwd=workdir, env=env, stdout=asyncio.subprocess.PIPE,
                   stderr=asyncio.subprocess.STDOUT)
     if os.name == "nt":
@@ -35,19 +39,23 @@ async def run_shell(command: str, workdir: str, env: dict | None, timeout: float
         spawn = asyncio.create_task(asyncio.create_subprocess_shell(
             command, start_new_session=True, **kwargs))
     try:
-        proc = await asyncio.shield(spawn)
+        return await asyncio.shield(spawn)
     except asyncio.CancelledError:
         proc = await spawn  # Never lose a process created concurrently with cancellation.
-        _kill_command(proc)
+        kill_command(proc)
         try:
             await asyncio.wait_for(proc.communicate(), 5)
         except asyncio.TimeoutError:
             pass
         raise
+
+
+async def run_shell(command: str, workdir: str, env: dict | None, timeout: float) -> tuple:
+    proc = await spawn_command(command, workdir, env)
     output = asyncio.create_task(proc.communicate())
 
     async def cleanup():
-        _kill_command(proc)
+        kill_command(proc)
         try:
             return await asyncio.wait_for(asyncio.shield(output), 5)
         except asyncio.TimeoutError:
@@ -66,4 +74,4 @@ async def run_shell(command: str, workdir: str, env: dict | None, timeout: float
         raise
     finally:
         # Also remove background children that closed stdout before the shell exited.
-        _kill_command(proc)
+        kill_command(proc)

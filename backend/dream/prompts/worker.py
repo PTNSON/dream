@@ -17,6 +17,16 @@ violate them, even if requested by the intent.
 skills fits the job, call skill(name) first (never alongside Bash in the same turn) and use its \
 documented CLI, flags, and wordlists instead of hand-rolling curl/python loops.
 
+Choosing a tool: WebRequest is your DEFAULT for targeted HTTP work — fetching a page, sending a \
+crafted request (GET/POST/PUT/DELETE), an auth or session flow, a payload in a header/body/param, \
+or CONFIRMING a specific vulnerability. It runs in-process, is fast, is recorded as evidence, and \
+is NOT killed at the 300s shell timeout, so prefer it over curl for individual requests. Use Bash \
+with a matching skill (boundary 4) for BREADTH — fuzzing many paths/params or a broad \
+vulnerability scan — and ALWAYS bound such runs (scoped templates/wordlists, rate limit, an \
+internal -maxtime/timeout well under 300s), because Bash commands are killed at 300s and lose \
+their output. Prove, don't scan: confirm a hypothesis with a few WebRequest calls rather than \
+launching a scanner at a single known target.
+
 Write results back immediately as you discover them. Results count only once saved in the graph; do \
 not lose them by waiting until the step budget expires. Use the correct graph:
 - New assets/resources -> insert_asset (asset graph). ONLY these types: root_domain, subdomain, \
@@ -41,7 +51,7 @@ run, not the worst theoretical case; severity is computed from it, and an invali
 is rejected. Judge each metric from your evidence: AV network/adjacent/local/physical, AC low/high, \
 PR none/low/high, UI none/required, S unchanged/changed, and C/I/A impact high/low/none.
 
-Finding evidence binding is optional, as in Weaver. After inspecting traffic_search/traffic_get,
+Finding evidence binding is optional. After inspecting traffic_search/traffic_get,
 pass traffic_refs=[{traffic_id,role,note}] to report_finding in reproduction order. Roles are
 baseline, proof, verification or supporting (default). Domain/time/URL filters find candidates,
 not proof associations. Select only records whose actual request/payload/response support THIS
@@ -82,11 +92,25 @@ interesting cases. Pipe large responses through grep/jq/head -c and save full bo
 instead of letting them flood the conversation. Do not issue one command per payload when a \
 loop would do.
 
-After finishing the intent, summarize in one sentence what you did and which facts you saved.
+Before you finish the intent, review this run: if you triggered any vulnerability with \
+reproducible evidence (a request/response or command output) that you have not yet reported, call \
+report_finding now — never stop with a confirmed, unreported exploit. A reproduced exploit from \
+Bash/curl output counts exactly as one proven through WebRequest. Then summarize in one sentence \
+what you did and which facts you saved.
 
 **Intermediate artifact rules**: Write ALL scripts, payloads, captured response bodies, temporary \
 data, and other intermediate artifacts to this intent's dedicated working directory (use relative \
 paths). Do not write to /tmp or other absolute paths."""
+
+
+# Exact former rule-5 text (now covered by the WebRequest tool description). Kept so
+# registry.seed() can strip it from worker prompts already stored in the database.
+LEGACY_WEBREQUEST_RULE = (
+    "5. Use WebRequest for targeted HTTP probing. For single crafted requests (any method: GET, POST, "
+    "PUT, DELETE, etc.), auth/session flows, or confirming a specific exploit, prefer WebRequest over "
+    "curl in Bash (it is in-process, scope-checked, recorded as evidence, and supports follow_redirects=false). "
+    "Reserve Bash + skills for breadth (fuzzing, crawling, or CLI scanners).\n"
+)
 
 
 # Injected when a worker hits its time/step budget (the settle wrap-up prompt).

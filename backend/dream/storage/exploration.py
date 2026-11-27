@@ -12,7 +12,7 @@ from ..execution import actions_allowed, require_actions
 from .base import literal_contains, scrub, validate_id
 
 
-# Overview text budget (ScopeWeaver graphOverviewData): the snapshot carries summaries +
+# Overview text budget: the snapshot carries summaries +
 # IDs, not full payloads. Long string fields are capped per-field and the whole snapshot
 # shares one total budget; node_detail still returns the full payload on demand.
 _OVERVIEW_SUMMARY_CAP = 800

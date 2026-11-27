@@ -49,7 +49,7 @@ class BindingsInput(Input):
 
 
 class CustomToolInput(Input):
-    # One input for all Weaver kinds. kind='shell' is a non-callable CLI hint whose key is a
+    # One input for all tool kinds. kind='shell' is a non-callable CLI hint whose key is a
     # free-form display label; the callable kinds need a strict identifier key.
     key: str = Field(min_length=1, max_length=120)
     description: str = Field(min_length=1, max_length=4000)
@@ -157,6 +157,7 @@ class Registry:
         # All changes append a revision; existing prompt history remains intact.
         async with self.pool.acquire() as con:
             await self._upgrade_planner_completion(con)
+            await self._upgrade_worker_webrequest(con)
             from .browser_runtime import seed_browser
             await seed_browser(con)
             from .storage.interception import seed_default_intercept_rules
@@ -188,19 +189,16 @@ class Registry:
                     await con.execute("DELETE FROM registry_agent_mcp WHERE server_key=ANY($1::text[])", groups)
                     await con.execute("DELETE FROM registry_mcp WHERE key=ANY($1::text[])", groups)
                     await con.execute("INSERT INTO registry_seed_flags VALUES('pentest-mcp-removed-v1')")
-            # Shell CLI-hint rows (kind='shell' in registry_custom_tools): seed the catalog,
-            # bind it all to the worker, and reset run_command's catalogued description to the
-            # base sentence — the per-tool one-liners now live in rows, not the description.
-            # Runs before the agents-v1 early return so existing installs receive it too.
+            # One-time cleanup: the seeded kind='shell' CLI-hint catalog duplicated the
+            # "Installed CLIs" lines already carried by the web-* skill descriptions in
+            # the worker's system prompt. Drop the rows and their bindings; the
+            # kind='shell' mechanism stays so operators can add hints via the System UI.
             async with con.transaction():
                 await con.execute("SELECT pg_advisory_xact_lock(hashtextextended('dream-shell-hints-seed',0))")
-                if not await con.fetchval("SELECT EXISTS(SELECT 1 FROM registry_seed_flags WHERE key='shell-hints-v1')"):
-                    from .tools.shell import SEED_SHELL_HINTS, RUN_COMMAND_DESC
-                    for hint_key, hint_desc in SEED_SHELL_HINTS:
-                        await con.execute("INSERT INTO registry_custom_tools(key,description,kind) VALUES($1,$2,'shell') ON CONFLICT(key) DO NOTHING", hint_key, hint_desc)
-                        await con.execute("INSERT INTO registry_agent_custom_tools SELECT 'worker',$1 WHERE EXISTS(SELECT 1 FROM registry_agents WHERE key='worker') ON CONFLICT DO NOTHING", hint_key)
-                    await con.execute("UPDATE registry_tools SET description=$1 WHERE name='run_command'", RUN_COMMAND_DESC)
-                    await con.execute("INSERT INTO registry_seed_flags VALUES('shell-hints-v1')")
+                if not await con.fetchval("SELECT EXISTS(SELECT 1 FROM registry_seed_flags WHERE key='shell-hints-removed-v1')"):
+                    await con.execute("DELETE FROM registry_agent_custom_tools WHERE tool_key IN (SELECT key FROM registry_custom_tools WHERE kind='shell')")
+                    await con.execute("DELETE FROM registry_custom_tools WHERE kind='shell'")
+                    await con.execute("INSERT INTO registry_seed_flags VALUES('shell-hints-removed-v1')")
             if await con.fetchval("SELECT EXISTS(SELECT 1 FROM registry_seed_flags WHERE key='agents-v1') AND EXISTS(SELECT 1 FROM registry_agents WHERE key='mainagent')"):
                 return
             async with con.transaction():
@@ -220,16 +218,34 @@ class Registry:
                         await con.execute('INSERT INTO registry_prompts VALUES($1,1,$2,now())', key, body)
                         for name in skillkit.visible_for(key):
                             await con.execute('INSERT INTO registry_agent_skills VALUES($1,$2) ON CONFLICT DO NOTHING', key, name)
-                # Fresh installs create builtin agents here; bind the seeded shell-hint
-                # catalog (kind='shell') to the worker (existing installs bound it in the
-                # migration block above, which skips the bind until the worker row exists).
-                await con.execute("INSERT INTO registry_agent_custom_tools SELECT 'worker',key FROM registry_custom_tools WHERE kind='shell' ON CONFLICT DO NOTHING")
+                # Fresh installs create builtin agents here.
                 await con.execute(
                     "INSERT INTO registry_triggers(agent_key,event,message,enabled) "
                     "SELECT 'reporter','finding.created','Document the assigned finding using recorded evidence.',false "
                     "WHERE NOT EXISTS(SELECT 1 FROM registry_triggers WHERE agent_key='reporter')")
                 await con.execute("INSERT INTO registry_seed_flags VALUES('agents-v1')")
             await seed_browser(con)
+
+    async def _upgrade_worker_webrequest(self, con):
+        # Strip the former rule 5 (WebRequest preference) from stored worker prompts;
+        # the WebRequest tool description already carries it. Appends a revision, so
+        # custom prompt edits around the block survive.
+        from .prompts.worker import LEGACY_WEBREQUEST_RULE
+        body = await con.fetchval(
+            "SELECT body FROM registry_prompts WHERE agent_key='worker' ORDER BY revision DESC LIMIT 1")
+        if not body or LEGACY_WEBREQUEST_RULE not in body:
+            return
+        async with con.transaction():
+            if not await con.fetchval(
+                    "SELECT key FROM registry_agents WHERE key='worker' AND builtin AND role='worker' FOR UPDATE"):
+                return
+            current = await con.fetchrow(
+                "SELECT revision,body FROM registry_prompts WHERE agent_key='worker' ORDER BY revision DESC LIMIT 1")
+            if not current or LEGACY_WEBREQUEST_RULE not in current['body']:
+                return
+            await con.execute(
+                "INSERT INTO registry_prompts VALUES('worker',$1,$2,now())",
+                current['revision'] + 1, current['body'].replace(LEGACY_WEBREQUEST_RULE, ''))
 
     async def _upgrade_planner_completion(self, con):
         body = await con.fetchval(

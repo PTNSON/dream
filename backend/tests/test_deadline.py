@@ -282,7 +282,7 @@ class DeadlineTests(unittest.IsolatedAsyncioTestCase):
             return True, "approved too late"
 
         with execution_scope(control), patch("dream.tools.shell.get_guard") as guard, \
-                patch("dream.tools.shell.run_shell", new=AsyncMock()) as run:
+                patch("dream.bgtasks.JobBook.start", new=AsyncMock()) as run:
             guard.return_value.authorize = AsyncMock(side_effect=approve)
             tool = next(t for t in make_shell_tools(None, None, ".") if t.name == "Bash")
             result = await tool.ainvoke({"command": "must not run"})
@@ -367,7 +367,7 @@ class DeadlineTests(unittest.IsolatedAsyncioTestCase):
 
         engine._domain_factory = lambda *_: [StructuredTool.from_function(
             coroutine=domain_probe, name="domain_probe")]
-        calls = [("WebFetch", {"url": "https://example.test/"}),
+        calls = [("WebRequest", {"url": "https://example.test/"}),
                  ("Bash", {"command": "must not run"}), ("domain_probe", {}),
                  ("record_fact", {"summary": "already observed partial result"})]
         model = ContextChatModel(responses=[
@@ -379,7 +379,7 @@ class DeadlineTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(engine_module, "CONFIG", replace(CONFIG, settle_turns=20)), \
                 patch("dream.agents.worker.get_model", return_value=model), \
                 patch("dream.tools.web.httpx.AsyncClient") as http, \
-                patch("dream.tools.shell.run_shell", new=AsyncMock()) as shell:
+                patch("dream.bgtasks.JobBook.start", new=AsyncMock()) as shell:
             engine._taskdir = workdir
             await engine._settle(10, "worker", {"configurable": {"thread_id": "stop-tools-test"}}, "save only")
         http.assert_not_called()

@@ -1,4 +1,4 @@
-"""Evaluate Weaver-style rules before a LangGraph tool call reaches its implementation."""
+"""Evaluate interception rules before a LangGraph tool call reaches its implementation."""
 from __future__ import annotations
 
 import asyncio

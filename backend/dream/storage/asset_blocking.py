@@ -79,8 +79,8 @@ async def list_blocks(con, enabled_only=False):
     return await con.fetch(f'SELECT * FROM asset_block_rules {where} ORDER BY id DESC')
 
 
-# Weaver-parity built-in asset blocklist: fuzzy-domain matches for government and
-# education sites, ported from ScopeWeaver's seedDefaultAssetInterceptRules. Seeded
+# Built-in asset blocklist: fuzzy-domain matches for government and
+# education sites, Seeded
 # once (flag-gated); a user's later disable or delete is never resurrected.
 _DEFAULT_ASSET_BLOCKS = [
     ('fuzzy_domain', '.gov', '[Built-in] Government websites (.gov)'),

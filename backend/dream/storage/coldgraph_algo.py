@@ -1,4 +1,4 @@
-"""Pure cold-graph algorithms (port of ScopeWeaver agent/coldgraph.go).
+"""Pure cold-graph algorithms.
 
 Deliberately free of any DB or LLM dependency so the hot/cold judgment, connectivity
 grouping and the same-parent singleton rescue can be unit-tested in isolation. Callers
@@ -171,7 +171,7 @@ def apply_stamps_in_place(stamps: dict[int, int | None],
 def content_hash(node: CGNode) -> str:
     """Change-detection key for one node: hash of its state + canonical payload. Dream
     has no content_version column, so the payload/state hash plays that role (any edit
-    invalidates a cached digest body, exactly like Weaver's content_version)."""
+    invalidates a cached digest body, a content-version marker)."""
     raw = json.dumps({"state": node.state, "payload": node.payload},
                      sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()

@@ -33,8 +33,8 @@ class RetestModel(ContextChatModel):
             return ChatResult(generations=[ChatGeneration(message=AIMessage(content='No verification performed.'))])
         if phase < 4:
             name, args = [('get_retest_context', {}),
-                          ('WebFetch', {'url': 'https://example.test/control'}),
-                          ('WebFetch', {'url': 'https://example.test/probe'}),
+                          ('WebRequest', {'url': 'https://example.test/control'}),
+                          ('WebRequest', {'url': 'https://example.test/probe'}),
                           ('get_retest_observations', {})][phase]
         elif phase == 4:
             results = json.loads(messages[-1].content)['observations']
@@ -70,6 +70,17 @@ class RetestObservationTests(unittest.TestCase):
             with self.subTest(tool=name, output=output):
                 observation = _observation({'id': 1, 'name': name, 'input': {}, 'data': {'output': output}})
                 self.assertFalse(observation['usable'])
+
+    def test_background_command_counts_only_once_it_exited(self):
+        for name, output, usable, normal in [
+                ('TaskOutput', {'status': 'exited', 'exit_code': 0}, True, True),
+                ('TaskStop', {'status': 'exited', 'exit_code': 2}, True, False),
+                ('TaskOutput', {'status': 'running', 'exit_code': None}, False, False),
+                ('TaskStop', {'status': 'killed', 'exit_code': -9}, False, False),
+                ('TaskOutput', {'tasks': []}, False, False)]:
+            with self.subTest(tool=name, output=output):
+                observation = _observation({'id': 1, 'name': name, 'input': {}, 'data': {'output': output}})
+                self.assertEqual((observation['usable'], observation['normal_control']), (usable, normal))
 
 
 @unittest.skipUnless(os.environ.get('DREAM_TEST_PG_DSN'), 'set a dedicated DREAM_TEST_PG_DSN')

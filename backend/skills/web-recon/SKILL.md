@@ -43,8 +43,9 @@ Do not advance past step 0 until the host answers; a dead host wastes every late
   result instead of repeating it.
 - If a tool times out or returns nothing TWICE, stop. Change one thing (narrower scope,
   lower depth, different tool) or move on. Never fire the identical command a third time.
-- One command per Bash call. Commands are killed at ~300s (DREAM_CMD_TIMEOUT); the whole
-  intent at ~600s (DREAM_RUN_TIMEOUT) — budget accordingly.
+- One command per Bash call. A command that reaches the Bash timeout is not killed: it keeps
+  running in the background and you get a task_id to follow with TaskOutput (background
+  commands are killed when the intent ends) — budget accordingly.
 
 ## Tools
 

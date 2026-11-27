@@ -15,7 +15,7 @@ def build_retester_agent(store: Store, finding_id: int, domain_tools: list, work
                          system: str, on_conclude=None):
     tool_set = (
         make_retester_tools(store, finding_id, domain_tools, on_conclude=on_conclude)
-        + tools.default_tools(store, finding_id, workdir, full=False)
+        + tools.default_tools(store, finding_id, workdir, full=False, role="retester")
     )
     return configured_agent(store, 'retester', system, tool_set, get_model, workdir=workdir,
         checkpointer=get_checkpointer(store),

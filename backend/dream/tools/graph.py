@@ -184,8 +184,43 @@ def make_worker_graph_tools(store: Store, intent_id: int, worker: str,
                             on_finding: Optional[Callable[[str], None]] = None,
                             on_finding_recorded: Optional[Callable[[int, str], None]] = None,
                             workdir: Optional[str] = None) -> list:
-    async def insert_asset(type: str, payload: dict) -> str:
-        """type is one of root_domain|subdomain|ip|service|endpoint."""
+    async def insert_asset(type: str = "", payload: Optional[dict] = None,
+                           items: Optional[list[dict]] = None) -> str:
+        """Save one asset (type + payload) or a batch (items=[{type, payload}, ...])."""
+        if items is not None:
+            if type or payload is not None:
+                return "[rejected] pass either type+payload (single) or items (batch), not both."
+            if not isinstance(items, list) or not items:
+                return "[rejected] items must be a non-empty list of {type, payload} objects."
+            if len(items) > 200:
+                return "[rejected] batch too large; split into calls of at most 200 items."
+            saved, rejected = [], []
+            for i, item in enumerate(items):
+                if not isinstance(item, dict):
+                    rejected.append(f"item {i}: not an object")
+                    continue
+                t, p = item.get("type"), item.get("payload")
+                if t not in _ASSET_TYPES:
+                    rejected.append(f"item {i}: invalid type '{t}'")
+                    continue
+                if not isinstance(p, dict):
+                    rejected.append(f"item {i}: payload must be an object")
+                    continue
+                try:
+                    saved.append(await store.insert_asset(t, p, owner_node=intent_id))
+                except ValueError as exc:
+                    rejected.append(f"item {i}: {exc}")
+            msg = f"{len(saved)} assets saved"
+            if saved:
+                msg += f" (ids: {', '.join(str(a) for a in saved[:50])}{'…' if len(saved) > 50 else ''})"
+            if rejected:
+                msg += f"; {len(rejected)} rejected: " + "; ".join(rejected[:5])
+                if len(rejected) > 5:
+                    msg += f" …(+{len(rejected) - 5} more)"
+            return msg
+        if not type or payload is None:
+            return ("[rejected] pass type + payload for one asset, or "
+                    "items=[{type, payload}, ...] for a batch.")
         if type not in _ASSET_TYPES:
             return (f"[rejected] '{type}' is not a valid asset type. Use one of "
                     f"{sorted(_ASSET_TYPES)}. For credentials/versions/fingerprints/other "
@@ -248,7 +283,12 @@ def make_worker_graph_tools(store: Store, intent_id: int, worker: str,
 
     graph_tools = [
         StructuredTool.from_function(coroutine=insert_asset, name="insert_asset",
-            description="Save a newly discovered asset to the global asset graph (dedup is automatic)."),
+            description="Save newly discovered assets to the global asset graph (dedup is automatic). "
+                        "Single: type (root_domain|subdomain|ip|service|endpoint) + payload. "
+                        "Batch: items=[{type, payload}, ...] — when a command reveals many new assets "
+                        "(endpoints, subdomains, services), save them ALL in one batch call before "
+                        "moving on; discovered assets serve the whole task, so saving them is "
+                        "expected in any intent, not scope creep."),
         StructuredTool.from_function(coroutine=record_fact, name="record_fact",
             description="Record a conclusion/fact for your intent. Consolidate into one fact where possible. "
                         "Pass asset_ids for only the assets this result concerns, from your intent's "

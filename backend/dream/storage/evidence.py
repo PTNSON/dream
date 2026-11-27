@@ -65,7 +65,7 @@ class EvidenceMixin:
     async def search_evidence(self, query: str = '', limit: int = 3, *, host='', contains='', body_contains='', page=0) -> list[dict]:
         """Lightweight index search over THIS task's captured traffic (url + response body).
         Returns only id/method/url/status/resp_len (NO body) and defaults to 3 records, so it
-        is cheap to call before every re-request — mirroring ScopeWeaver's traffic_search.
+        is cheap to call before every re-request.
         Call get_evidence(id) for the full pair."""
         result = await self.traffic_page(limit=limit, page=page, order='desc', host=host, q=query,
                                          contains=contains, body_contains=body_contains)

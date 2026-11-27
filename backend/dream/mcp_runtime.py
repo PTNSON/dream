@@ -11,7 +11,7 @@ from datetime import timedelta
 from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, Field
 
-# Parity with Weaver's MCP capture: oversized tool output is capped, with the full
+# MCP capture: oversized tool output is capped, with the full
 # payload spilled to disk when a workdir is available for the read_file pointer.
 _MAX_RESULT = 30_000
 
@@ -90,7 +90,7 @@ async def discover(server):
 
 
 class DeferredGate:
-    """MCP servers locked until the agent loads the providing skill (Weaver-style defer).
+    """MCP servers locked until the agent loads the providing skill (deferred load).
 
     Every MCP tool is attached with a single-argument payload placeholder — real
     schemas never enter the prompt. Locked servers' tools stay unbound (hidden)
@@ -108,7 +108,7 @@ class DeferredGate:
 def _arg_docs(schema, cap: int = 1800) -> str:
     """Compact argument documentation derived from an MCP tool's input schema.
 
-    Weaver hides MCP schemas entirely, so the tool description carries this
+    MCP schemas stay hidden, so the tool description carries this
     doc; the providing skill remains the authoritative, detailed reference.
     """
     if not isinstance(schema, dict):

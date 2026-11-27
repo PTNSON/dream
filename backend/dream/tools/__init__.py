@@ -22,13 +22,13 @@ from .skill import make_skill_tools
 from .web import make_http_caller, make_web_tools
 
 
-def default_tools(store, intent_id, workdir, *, full):
-    """Dream's base/capability tools — the analogue of Weaver's actool.DefaultTools(): the set
+def default_tools(store, intent_id, workdir, *, full, role="worker"):
+    """Dream's base/capability tools: the set
     every role that needs them receives, always available (not catalog-bound). Keep the names in
     sync with agent_runtime.BASE_TOOL_NAMES (Bash, Read/Write/Edit/LS, Glob/Grep, WebFetch,
     web_search, sleep)."""
     return (make_fs_tools(workdir, full=full)
-            + make_shell_tools(store, intent_id, workdir)
+            + make_shell_tools(store, intent_id, workdir, role=role)
             + make_web_tools(store, intent_id, workdir))
 
 

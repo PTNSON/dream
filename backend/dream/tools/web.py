@@ -1,8 +1,8 @@
 """Web tools — WebFetch (+ optional web_search), plus the scope-checked HTTP engine.
 
-WebFetch performs a scope-checked GET. Arbitrary-method HTTP is intentionally NOT a model tool
-(Weaver parity: no http_request tool) — the agent uses Bash/curl or an operator-defined http
-custom tool, which reuses this module's scope engine via make_http_caller. Every request:
+WebFetch performs a scope-checked GET. Arbitrary-method HTTP is intentionally NOT a model tool:
+the agent uses Bash/curl or an operator-defined http custom tool, which reuses this module's
+scope engine via make_http_caller. Every request:
   - is SCOPE-CHECKED: every hop must match the task's typed scope (empty scope refuses);
   - is RECORDED as evidence (anchored to the agent's intent), the proxy stand-in.
 
@@ -32,9 +32,10 @@ async def _in_scope(store, url: str) -> tuple[bool, str]:
 
 
 async def _scoped_do(store, intent_id: Optional[int], workdir: str, method: str, url: str,
-                     headers: Optional[dict], body: Optional[str], params: Optional[dict]) -> dict:
+                     headers: Optional[dict], body: Optional[str], params: Optional[dict],
+                     follow_redirects: bool = True) -> dict:
     """Scope-checked HTTP engine — every hop/redirect is scope-checked and recorded as evidence.
-    Shared by the WebFetch model tool and by operator-defined http custom tools."""
+    Shared by the WebRequest model tool and by operator-defined http custom tools."""
     require_actions()
     ok, why = await _in_scope(store, url)
     if not ok:
@@ -71,7 +72,7 @@ async def _scoped_do(store, intent_id: Optional[int], workdir: str, method: str,
                                   "header_pairs": list(resp.headers.multi_items()),
                                   "body": resp.text}, node_id=intent_id,
                         request_body=req.content, response_body=resp.content)
-                if resp.next_request is None:
+                if not follow_redirects or resp.next_request is None:
                     break
                 req = resp.next_request  # HTTPX preserves redirect method/cookie/auth semantics.
             else:
@@ -88,7 +89,7 @@ async def _scoped_do(store, intent_id: Optional[int], workdir: str, method: str,
 
 def make_http_caller(store, intent_id: Optional[int], workdir: str):
     """Scope-checked arbitrary-method HTTP caller for operator-defined http custom tools.
-    Not a model-facing tool: Weaver exposes no http_request tool — arbitrary HTTP goes through
+    Not a model-facing tool: there is no model-facing http_request tool — arbitrary HTTP goes through
     Bash/curl or a custom http tool, both still gated (Guard / this module's scope engine)."""
     async def caller(method: str, url: str, headers: Optional[dict] = None,
                      body: Optional[str] = None, params: Optional[dict] = None) -> dict:
@@ -97,14 +98,23 @@ def make_http_caller(store, intent_id: Optional[int], workdir: str):
 
 
 def make_web_tools(store, intent_id: Optional[int], workdir: str) -> list:
-    async def web_fetch(url: str) -> dict:
-        """GET a URL within the authorized scope and return status + headers + body (recorded)."""
-        return await _scoped_do(store, intent_id, workdir, "GET", url, None, None, None)
+    async def web_request(
+        url: str,
+        method: str = "GET",
+        headers: Optional[dict] = None,
+        body: Optional[str] = None,
+        params: Optional[dict] = None,
+        follow_redirects: bool = True,
+    ) -> dict:
+        """Send a scope-checked HTTP request of any method (GET/POST/PUT/PATCH/DELETE/OPTIONS/HEAD)."""
+        return await _scoped_do(store, intent_id, workdir, method, url, headers, body, params, follow_redirects)
 
     tools = [
-        StructuredTool.from_function(coroutine=web_fetch, name="WebFetch",
-            description="Fetch a URL (GET) within the authorized scope and read its response "
-                        "status, headers and full body — for fingerprinting and page retrieval."),
+        StructuredTool.from_function(coroutine=web_request, name="WebRequest",
+            description="Send a scope-checked HTTP request of any method (GET, POST, PUT, PATCH, DELETE, "
+                        "OPTIONS, HEAD) with optional headers, body, query params, and follow_redirects; "
+                        "returns url, status, headers, and body (recorded as evidence). Prefer this over "
+                        "curl in Bash for single/targeted HTTP probing, auth flows, and exploit verification."),
     ]
 
     if CONFIG.websearch_enabled:

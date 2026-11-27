@@ -13,7 +13,7 @@ _SAVE_TOOLS = frozenset({
     "expand_digest", "get_worker_output", "get_worker_trace", "search_worker_traces",
     "traffic_search", "traffic_get", "traffic_blob", "Read", "Write", "Edit", "LS",
     "Glob", "Grep", "get_finding_detail", "update_finding_report",
-    "get_finding_evidence", "bind_finding_evidence",
+    "get_finding_evidence", "bind_finding_evidence", "TaskOutput", "TaskStop",
 })
 
 

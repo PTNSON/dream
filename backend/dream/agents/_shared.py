@@ -1,6 +1,6 @@
 """Shared agent infrastructure: checkpointer provider + a compaction/steer pre-model hook.
 
-Compaction follows ScopeWeaver's approach: when the conversation outgrows the token
+Compaction works as follows: when the conversation outgrows the token
 budget, the older prefix is SUMMARIZED by the LLM into a running summary (information
 is condensed, not discarded) and the most recent turns are kept raw. The summary is
 held per intent run and only re-generated when new history crosses the budget again,
@@ -166,7 +166,7 @@ def _thread_key(config) -> str:
 
 
 def _sanitize(messages: list) -> list:
-    """Drop orphan ToolMessages and unpaired tool_calls (Weaver's PairToolBlocks).
+    """Drop orphan ToolMessages and unpaired tool_calls.
 
     Compaction keeps a contiguous recent suffix, so a cut can start the window on a
     ToolMessage whose AIMessage parent was folded into the summary, or end it on
