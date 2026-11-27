@@ -12,7 +12,6 @@ import { TaskActions } from "./task-actions";
 import { SessionWorkspace } from "./session/session-workspace";
 import { TaskOverview } from "./overview";
 import { TaskFindings } from "./findings";
-import { TestAssets } from "./assets";
 import { TaskReport } from "./report";
 
 // Graph libraries are heavy and browser-only; load them on demand.
@@ -29,9 +28,8 @@ type Tab = { value: string; label: string; fill?: boolean; render: (id: string, 
 const TABS: Tab[] = [
   { value: "sessions", label: "Session", fill: true, render: (id, task) => <SessionWorkspace id={id} task={task} /> },
   { value: "overview", label: "Overview", render: (_, task) => <TaskOverview task={task} /> },
-  { value: "graph", label: "Exploration paths", fill: true, render: (id) => <ExplorationGraph id={id} /> },
   { value: "findings", label: "Findings", render: (id) => <TaskFindings id={id} /> },
-  { value: "assets", label: "Test assets", render: (id) => <TestAssets id={id} /> },
+  { value: "graph", label: "Exploration paths", fill: true, render: (id) => <ExplorationGraph id={id} /> },
   { value: "coverage", label: "Asset coverage", fill: true, render: (id) => <CoverageGraph id={id} /> },
   { value: "report", label: "Report", render: (id) => <TaskReport id={id} /> },
 ];

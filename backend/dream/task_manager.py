@@ -95,7 +95,9 @@ class TaskQueue:
         await con.execute(
             "INSERT INTO task_executions(exploration_id,state,mode,workers) VALUES($1,'queued',$2,$3) "
             "ON CONFLICT(exploration_id) DO UPDATE SET ticket=EXCLUDED.ticket,state='queued',mode=$2,workers=$3,"
-            'token=NULL,queued_at=clock_timestamp(),started_at=NULL,ended_at=NULL,error=NULL, '
+            # Keep started_at (the first-ever start) across Resume so the runtime clock continues
+            # instead of resetting; it is display-only (deadlines use task_runtime, kept durable).
+            'token=NULL,queued_at=clock_timestamp(),ended_at=NULL,error=NULL, '
             'control_action=NULL,control_reason=NULL,control_requested_at=NULL,control_ack_at=NULL', task_id, mode, workers)
 
     async def enqueue(self, task_id, *, workers=None):
@@ -219,7 +221,7 @@ class TaskManager:
                 if await con.fetchval('SELECT status FROM explorations WHERE id=$1', task_id) != 'open':
                     await con.execute("UPDATE task_executions SET state='completed',ended_at=clock_timestamp() WHERE exploration_id=$1", task_id)
                     continue
-                return dict(await con.fetchrow("UPDATE task_executions SET state='running',token=$2,started_at=clock_timestamp(),ended_at=NULL,error=NULL "
+                return dict(await con.fetchrow("UPDATE task_executions SET state='running',token=$2,started_at=COALESCE(started_at,clock_timestamp()),ended_at=NULL,error=NULL "
                     'WHERE exploration_id=$1 RETURNING *', task_id, uuid.uuid4()))
         return None
 
@@ -255,7 +257,7 @@ class TaskManager:
                     # Engine's final shutdown. Admit it once that owner is gone.
                     await con.execute("UPDATE task_executions SET state='queued',mode='resume',token=NULL, "
                         "ticket=nextval(pg_get_serial_sequence('task_executions','ticket')),queued_at=clock_timestamp(), "
-                        "started_at=NULL,ended_at=NULL,error=NULL WHERE exploration_id=$1", task_id)
+                        "ended_at=NULL,error=NULL WHERE exploration_id=$1", task_id)
                     continue
                 await con.execute("UPDATE task_executions SET state=$2,ended_at=clock_timestamp(),error=$3 WHERE exploration_id=$1",
                     task_id, 'completed' if status != 'open' else 'interrupted',
@@ -382,7 +384,7 @@ async def direct_admission(pool,task_id,workers,*,resume=False):
                 count=await lock.fetchval("SELECT count(*) FROM task_executions WHERE state='running' AND exploration_id<>$1",task_id)
                 limit=await lock.fetchval('SELECT tasks FROM execution_limits WHERE singleton') or CONFIG.max_tasks
                 if count>=limit:raise TaskBusy('task concurrency limit reached; use API Start to wait in the persistent queue')
-                await lock.execute("INSERT INTO task_executions(exploration_id,state,mode,workers,token,started_at) VALUES($1,'running',$2,$3,$4,now()) ON CONFLICT(exploration_id) DO UPDATE SET state='running',mode=$2,workers=$3,token=$4,started_at=now(),ended_at=NULL,error=NULL,control_action=NULL,control_ack_at=NULL",task_id,'resume' if resume else 'bootstrap',workers,token)
+                await lock.execute("INSERT INTO task_executions(exploration_id,state,mode,workers,token,started_at) VALUES($1,'running',$2,$3,$4,now()) ON CONFLICT(exploration_id) DO UPDATE SET state='running',mode=$2,workers=$3,token=$4,started_at=COALESCE(task_executions.started_at,now()),ended_at=NULL,error=NULL,control_action=NULL,control_ack_at=NULL",task_id,'resume' if resume else 'bootstrap',workers,token)
                 reserved=True
             yield token
         finally:

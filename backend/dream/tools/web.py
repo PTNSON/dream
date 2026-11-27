@@ -1,8 +1,9 @@
-"""Web tools — WebFetch (+ optional web_search), plus the scope-checked HTTP engine.
+"""Web tools — WebFetch + http_request (+ optional web_search), plus the scope-checked HTTP engine.
 
-WebFetch performs a scope-checked GET. Arbitrary-method HTTP is intentionally NOT a model tool
-(Weaver parity: no http_request tool) — the agent uses Bash/curl or an operator-defined http
-custom tool, which reuses this module's scope engine via make_http_caller. Every request:
+WebFetch performs a scope-checked GET; http_request sends a scope-checked request of any method for
+targeted probing/exploitation (restored over Weaver's Bash-only model, which hurt intent throughput:
+curl runs under the 300s shell kill). make_http_caller still backs operator-defined http custom tools.
+Every request:
   - is SCOPE-CHECKED: every hop must match the task's typed scope (empty scope refuses);
   - is RECORDED as evidence (anchored to the agent's intent), the proxy stand-in.
 
@@ -101,10 +102,23 @@ def make_web_tools(store, intent_id: Optional[int], workdir: str) -> list:
         """GET a URL within the authorized scope and return status + headers + body (recorded)."""
         return await _scoped_do(store, intent_id, workdir, "GET", url, None, None, None)
 
+    async def http_request(method: str, url: str, headers: Optional[dict] = None,
+                           body: Optional[str] = None, params: Optional[dict] = None) -> dict:
+        """Send ONE scope-checked HTTP request of any method and read its status, headers and full
+        body. In-process and fast (no 300s shell kill), recorded as evidence automatically. Use this
+        for targeted probing and exploitation — crafted requests, auth/session flows, payloads in
+        headers/body/params — instead of curl. Scanners for breadth still go through Bash."""
+        return await _scoped_do(store, intent_id, workdir, method, url, headers, body, params)
+
     tools = [
         StructuredTool.from_function(coroutine=web_fetch, name="WebFetch",
             description="Fetch a URL (GET) within the authorized scope and read its response "
                         "status, headers and full body — for fingerprinting and page retrieval."),
+        StructuredTool.from_function(coroutine=http_request, name="http_request",
+            description="Send one scope-checked HTTP request of any method (GET/POST/PUT/...) with "
+                        "optional headers, body and query params; returns status, headers and full "
+                        "body, recorded as evidence. Fast in-process probing/exploitation — prefer it "
+                        "over curl for crafted requests; it is not killed at the 300s shell timeout."),
     ]
 
     if CONFIG.websearch_enabled:
