@@ -9,7 +9,7 @@ tests; removing them independently breaks those checks. The access-control lab i
 an optional manual smoke fixture, never a default Compose service.
 
 Frontend tests are in `frontend/tests/` and cover the task bridge, lifecycle state,
-graph pagination/projection/layout and asset coverage. They are also excluded
+graph pagination/projection/layout and the ASM page helpers. They are also excluded
 from the frontend Docker build context. Generated test reports/caches are ignored
 by Git; test source remains versioned.
 
@@ -44,10 +44,10 @@ backend kill/restart during both Reporter and Retester. Models are scripted and 
 target is loopback only; task subprocess isolation is covered by the existing real
 process suites. See [API completion](../../docs/CORE_API_COMPLETION_2026-11-04.md).
 
-`test_graph_api.py` covers global/task asset and exploration graph reads, independent
+`test_graph_api.py` covers Exploitation Graph reads, independent
 node/edge cursors with endpoint summaries, >100 nodes/edges and JavaScript-safe bigint IDs,
-filters/ancestor cycles, shared-parent/foreign-task isolation and legacy bad edges,
-node/asset details, neighbor/ref/task-link paging, report freshness and full history
+filters, foreign-task isolation and legacy bad edges, node details, report freshness,
+removed asset-graph routes (404) and full history
 payload/tool-name correlation. Real PostgreSQL read-only snapshots are checked while a
 writer commits, plus auth/404/validation and HTTP contracts. No model/target calls.
 See [graph API contracts](../../docs/GRAPH_READ_API.md).
@@ -131,12 +131,20 @@ Additional PostgreSQL cases test intent admission and expiry before transaction 
 See [deadline/cancellation behavior](../../docs/DEADLINE_CANCELLATION.md) for limits.
 
 `test_scope.py` covers exact origin/port, root vs exact host, IPv4/IPv6/CIDR/IDNA,
-fail-closed empty/invalid scope, fallback parsing, case-sensitive asset URLs,
-per-hop redirects/evidence, task-local rules, and idempotent/atomic legacy migrations.
+fail-closed empty/invalid scope, fallback parsing, typed-rule-only policy rows (the legacy
+asset-row fallback is refused) and per-hop redirects/evidence.
 `test_proxy_scope.py` runs a real optional mitmproxy with temporary loopback servers;
 it verifies forwarding, blocked cross-port redirects, forged Host and CONNECT refusal.
 It skips explicitly if mitmproxy is not installed. No target or provider is contacted.
-See [scope/asset contracts](../../docs/SCOPE_ASSET_CONTRACTS.md) for upgrade behavior.
+See [Web ASM](../../docs/WEB_ASM.md) for where scope now lives.
+
+Web ASM suites (isolated PostgreSQL, no model; network only to loopback servers inside the test):
+`test_asm.py` (identity, scoring bounds, exposure CRUD/merge, status rules, campaign isolation,
+coverage), `test_asm_prescan.py` (profiles, scanner against a fake SPA incl. soft-404 and
+off-origin strings, snapshots/drift, failure handling, production fetch through the scope gate),
+`test_asm_scope.py` (the scope safety gate at the WebRequest tool: out-of-scope refusal, Host
+smuggling, revoke, redirects, shared-target widening), `test_asm_loop.py` (planner/worker closed
+loop and runtime registration) and `test_asm_api.py` (`/api/asm` incl. a real manual scan).
 
 Run from `backend/` with the backend dependencies installed:
 

@@ -198,27 +198,8 @@ class InterceptionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(detail['tool_result'], 'executed')
         self.assertEqual((await self.client.get(base + '/approvals/pending')).json(), [])
 
-    async def test_asset_blocks_and_notification_delivery(self):
+    async def test_notification_delivery(self):
         self.authenticate()
-        path = '/api/asset-blocks'
-        invalid = await self.client.post(path, json={'kind':'cidr','pattern':'bad'})
-        self.assertEqual(invalid.status_code, 422)
-        response = await self.client.post(path, json={
-            'kind':'exact_domain','pattern':'BLOCKED.example.','note':'Asset policy fixture',
-        })
-        self.assertEqual(response.status_code, 201, response.text)
-        rule = response.json()
-        self.assertEqual(rule['pattern'], 'blocked.example')
-        with self.assertRaisesRegex(ValueError, 'Asset policy fixture'):
-            await self.store.insert_asset('endpoint', {'url':'https://blocked.example/path'}, owner_node=None)
-        async with self.pool.acquire() as con:
-            self.assertEqual(await con.fetchval('SELECT count(*) FROM assets'), 0)
-        await self.client.patch(path + '/' + rule['id'], json={'enabled':False})
-        self.assertGreater(await self.store.insert_asset(
-            'endpoint', {'url':'https://blocked.example/path'}, owner_node=None,
-        ), 0)
-        self.assertEqual((await self.client.delete(path + '/' + rule['id'])).status_code, 200)
-
         async def create_finding(title):
             async with self.pool.acquire() as con:
                 await con.execute("""

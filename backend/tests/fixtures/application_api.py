@@ -67,16 +67,17 @@ class ScriptedModel(BaseChatModel):
 async def decompose(store,goal,desc):
     await store.add_goal(goal)
     await store.add_task_scope('url',TARGET)
-    await store.add_intent('local fixture probe')
+    target=(await store.campaign_target())['id']
+    xid=(await store.add_exposure(target,TARGET+'/issue',asset_type='endpoint'))['id']
+    await store.add_intent('local fixture probe',exposure_id=xid)
 
 
 def domain(store,iid):
     async def fixture_probe():
         """Create local recorded evidence and a finding, then wait for API pause."""
-        aid=await store.insert_asset('endpoint',{'url':TARGET+'/issue','method':'GET'},iid)
         eid=await store.record_evidence('GET',TARGET+'/issue',200,{'body':''},{'body':'fixture-vuln'},node_id=iid)
-        await store.record_fact(iid,'local issue observation',asset_ids=[aid])
-        await store.report_finding(iid,'local fixture issue',detail='recorded fixture disclosure',severity='low',asset_ids=[aid],traffic_refs=[{'traffic_id':eid,'role':'proof'}])
+        await store.record_fact(iid,'local issue observation')
+        await store.report_finding(iid,'local fixture issue',detail='recorded fixture disclosure',severity='low',traffic_refs=[{'traffic_id':eid,'role':'proof'}])
         from dream.config import CONFIG
         directory=Path(CONFIG.command_workdir)/f'exp{store.exp_id}';directory.mkdir(parents=True,exist_ok=True)
         (directory/'proof.txt').write_text('local fixture artifact',encoding='utf8')

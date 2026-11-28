@@ -1,4 +1,4 @@
-"""Typed task boundaries shared by HTTP, proxy evidence and asset coverage."""
+"""Typed authorization boundaries shared by HTTP tools, proxy evidence, the browser and ASM scans."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -125,13 +125,6 @@ class ScopePolicy:
         rules = []
         for row in rows:
             stored = row.get("scope_rules")
-            if stored is None:  # Existing rows did not retain the original port.
-                p, kind = row.get("payload") or {}, row["type"]
-                if kind in {"service", "endpoint"}:
-                    stored = [{"kind": "url", "value": p.get("url") or row["key"].split("|")[0]}]
-                else:
-                    value = p.get("domain") or p.get("ip") or row["key"]
-                    stored = [{"kind": "cidr" if kind == "ip" and "/" in value else kind, "value": value}]
             if not isinstance(stored, list) or not stored:
                 raise ValueError("invalid stored task scope")
             for item in stored:
@@ -144,19 +137,5 @@ class ScopePolicy:
         try:
             parsed_url(url)
             return any(rule.allows_url(url) for rule in self.rules)
-        except (ValueError, idna.IDNAError):
-            return False
-
-    def allows_asset(self, asset: dict) -> bool:
-        p, kind = asset.get("payload") or {}, asset["type"]
-        try:
-            if kind in {"service", "endpoint"}:
-                return self.allows_url(p.get("url") or asset["key"].split("|")[0])
-            value = p.get("domain") or p.get("ip") or asset["key"]
-            if kind == "ip" and "/" in value:
-                net = ipaddress.ip_network(value, strict=False)
-                return any(r.kind == "cidr" and net.version == ipaddress.ip_network(r.value).version
-                           and net.subnet_of(ipaddress.ip_network(r.value)) for r in self.rules)
-            return any(r.allows_host(value) for r in self.rules)
         except (ValueError, idna.IDNAError):
             return False

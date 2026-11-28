@@ -12,19 +12,12 @@ export const nodeColors: Record<string, string> = {
   finding: "#dc2626",
   hint: "#7c3aed",
   digest: "#0d9488",
-  root_domain: "#7c3aed",
-  subdomain: "#2563eb",
-  ip: "#0e7490",
-  service: "#b45309",
-  endpoint: "#dc2626",
-  company: "#475569",
-  scope_root: "#334155",
 };
 
 export const kindLabel = (kind: string) => (kind === "begin" ? "Start" : kind[0].toUpperCase() + kind.slice(1));
 
-/** Exploration graph (`assets=false`) or task asset graph; refreshes every 15s. */
-export function useTaskGraph(id: string, assets = false) {
+/** The campaign's Exploitation Graph; refreshes every 15s. */
+export function useTaskGraph(id: string) {
   const [data, setData] = useState<GraphData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -39,7 +32,7 @@ export function useTaskGraph(id: string, assets = false) {
       setLoading(true);
       try {
         const next = await readTaskGraph(
-          (query) => taskRequest<GraphPage>(`/${id}/${assets ? "asset-graph" : "graph"}?${query}`, { signal: controller.signal }),
+          (query) => taskRequest<GraphPage>(`/${id}/graph?${query}`, { signal: controller.signal }),
           pages,
         );
         if (!controller.signal.aborted) {
@@ -59,6 +52,6 @@ export function useTaskGraph(id: string, assets = false) {
       controller.abort();
       clearInterval(timer);
     };
-  }, [id, assets, version, pages]);
+  }, [id, version, pages]);
   return { data, error, loading, reload: () => setVersion((v) => v + 1), loadMore: () => setPages((v) => v + 4) };
 }

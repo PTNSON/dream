@@ -5,12 +5,6 @@ from .graph_reader import GraphNotFound, GraphReader, _Params
 from .storage.base import literal_contains, validate_id
 
 SEVERITIES = ('critical', 'high', 'medium', 'low', 'info', 'unrated')
-_ASSET_LABEL = "left(COALESCE(NULLIF(a.payload->>'url',''), NULLIF(a.payload->>'domain',''), NULLIF(a.payload->>'ip',''), a.key), 500)"
-_ASSETS = f"""
-    SELECT a.id::text AS id, a.type, {_ASSET_LABEL} AS label
-    FROM exploration_anchors ea JOIN assets a ON a.id=ea.asset_id
-    WHERE ea.node_id=
-"""
 
 
 @dataclass(frozen=True)
@@ -20,13 +14,12 @@ class FindingFilters:
     state: str | None = None
     category: str | None = None
     task_id: int | None = None
-    asset_id: int | None = None
-    unlinked: bool = False
+    exposure_id: int | None = None
+    unlinked: bool = False  # findings not linked to any attack-surface exposure
 
 
 def _matching(filters: FindingFilters, params: _Params):
     clauses = []
-    descendants = ''
     if filters.task_id is not None:
         clauses.append(f"task_id={params.add(filters.task_id, 'bigint')}")
     if filters.severity:
@@ -35,34 +28,21 @@ def _matching(filters: FindingFilters, params: _Params):
         clauses.append(f"state={params.add(filters.state, 'text')}")
     if filters.category is not None:
         clauses.append(f"category={params.add(filters.category, 'text')}")
-    if filters.asset_id is not None:
-        descendants = f"""
-            selected_assets(id) AS (
-                SELECT {params.add(filters.asset_id, 'bigint')}
-                UNION
-                SELECT e.child_id FROM asset_edges e JOIN selected_assets p ON p.id=e.parent_id
-            ),
-        """
-        clauses.append("""EXISTS (
-            SELECT 1 FROM exploration_anchors ea JOIN selected_assets sa ON sa.id=ea.asset_id WHERE ea.node_id=f.id
-        )""")
+    if filters.exposure_id is not None:
+        clauses.append(f"exposure_id={params.add(filters.exposure_id, 'bigint')}")
     elif filters.unlinked:
-        clauses.append('NOT EXISTS (SELECT 1 FROM exploration_anchors ea WHERE ea.node_id=f.id)')
+        clauses.append('exposure_id IS NULL')
     if filters.q:
         query = params.add(literal_contains(filters.q), 'text')
         clauses.append(f"""(
             f.title ILIKE {query} OR f.summary ILIKE {query} OR f.task_goal ILIKE {query}
             OR f.id::text ILIKE {query} OR f.category ILIKE {query}
-            OR EXISTS (
-                SELECT 1 FROM exploration_anchors ea JOIN assets a ON a.id=ea.asset_id
-                WHERE ea.node_id=f.id AND a.key ILIKE {query}
-            )
+            OR EXISTS (SELECT 1 FROM asm_exposures x WHERE x.id=f.exposure_id AND x.identifier ILIKE {query})
         )""")
     conditions = 'WHERE ' + ' AND '.join(clauses) if clauses else ''
     return f"""
-        WITH RECURSIVE {descendants}
-        findings AS (
-            SELECT n.id, n.exploration_id AS task_id, e.goal AS task_goal, n.state,
+        WITH findings AS (
+            SELECT n.id, n.exploration_id AS task_id, e.goal AS task_goal, n.state, n.exposure_id,
                 left(COALESCE(NULLIF(trim(n.payload->>'title'),''), 'Untitled finding'), 500) AS title,
                 COALESCE(NULLIF(n.payload->>'detail',''), n.payload->>'description', '') AS summary,
                 CASE WHEN lower(trim(n.payload->>'severity')) IN ('critical','high','medium','low','info')
@@ -115,15 +95,12 @@ class FindingsRead(GraphReader):
             rows = await con.fetch(base + f"""
                 SELECT p.id, p.task_id, left(p.task_goal,500) AS task_goal, p.state, p.title,
                     left(p.summary,700) AS summary, p.severity, p.category, p.created_at, p.updated_at,
-                    a.items AS assets
+                    CASE WHEN x.id IS NULL THEN NULL ELSE jsonb_build_object('id', x.id::text, 'identifier', x.identifier, 'method', x.method, 'asset_type', x.asset_type, 'exposure_score', x.exposure_score, 'test_status', x.test_status) END AS exposure
                 FROM (
                     SELECT *, row_number() OVER (ORDER BY {order_by}) AS position FROM matching
                     ORDER BY position LIMIT {end} OFFSET {offset}
                 ) p
-                CROSS JOIN LATERAL (
-                    SELECT COALESCE(jsonb_agg(item ORDER BY item.id::bigint),'[]') AS items
-                    FROM ({_ASSETS}p.id ORDER BY a.id LIMIT 5) item
-                ) a
+                LEFT JOIN asm_exposures x ON x.id=p.exposure_id
                 ORDER BY p.position
             """, *params.values)
         return {'total': total, 'items': [_row(row) for row in rows], 'page': page, 'has_more': page * limit < total}
@@ -146,33 +123,6 @@ class FindingsRead(GraphReader):
             """, *params.values)
         return {'total': total, 'page': page, 'items': [dict(row) for row in rows], 'has_more': page * limit < total}
 
-    async def asset_tree(self, filters, *, limit=1000):
-        params = _Params()
-        base = _matching(filters, params)
-        async with self._snapshot() as con:
-            stats = await con.fetchrow(base + """
-                SELECT count(*) AS total, count(*) FILTER (
-                    WHERE NOT EXISTS (SELECT 1 FROM exploration_anchors ea WHERE ea.node_id=m.id)
-                ) AS unlinked FROM matching m
-            """, *params.values)
-            end = params.add(limit + 1, 'int')
-            rows = await con.fetch(base + f""",
-                ancestors(asset_id,finding_id) AS (
-                    SELECT ea.asset_id,m.id FROM matching m JOIN exploration_anchors ea ON ea.node_id=m.id
-                    UNION
-                    SELECT edge.parent_id,child.finding_id FROM asset_edges edge JOIN ancestors child ON child.asset_id=edge.child_id
-                ),
-                counts AS (SELECT asset_id,count(*) AS count FROM ancestors GROUP BY asset_id)
-                SELECT a.id::text, a.type, {_ASSET_LABEL} AS label, c.count,
-                    (SELECT min(e.parent_id)::text FROM asset_edges e JOIN counts p ON p.asset_id=e.parent_id
-                     WHERE e.child_id=a.id) AS parent_id
-                FROM counts c JOIN assets a ON a.id=c.asset_id
-                ORDER BY CASE a.type WHEN 'root_domain' THEN 1 WHEN 'subdomain' THEN 2
-                    WHEN 'ip' THEN 2 WHEN 'service' THEN 3 ELSE 4 END, label, a.id
-                LIMIT {end}
-            """, *params.values)
-        return {**dict(stats), 'items': [dict(row) for row in rows[:limit]], 'truncated': len(rows) > limit}
-
     async def detail(self, finding_id):
         validate_id(finding_id, 'finding_id')
         async with self._snapshot() as con:
@@ -182,9 +132,11 @@ class FindingsRead(GraphReader):
             """, finding_id)
             if row is None:
                 raise GraphNotFound('finding not found')
-            assets = await con.fetch(_ASSETS + '$1 ORDER BY a.id', finding_id)
+            exposure = await con.fetchval(
+                "SELECT CASE WHEN x.id IS NULL THEN NULL ELSE jsonb_build_object('id', x.id::text, 'identifier', x.identifier, 'method', x.method, 'asset_type', x.asset_type, 'exposure_score', x.exposure_score, 'test_status', x.test_status) END FROM exploration_nodes n LEFT JOIN asm_exposures x ON x.id=n.exposure_id "
+                "WHERE n.id=$1", finding_id)
         detail = await self.node_detail(row['id'], finding_id)
         recorded = detail.get('payload')
         fields = ('title', 'detail', 'description', 'severity', 'report', 'category', 'vulnclass', 'remediation', 'poc')
         payload = {key: recorded[key] for key in fields if isinstance(recorded.get(key), str)} if isinstance(recorded, dict) else {}
-        return {**detail, 'payload': payload, 'task_goal': row['goal'], 'assets': [dict(asset) for asset in assets]}
+        return {**detail, 'payload': payload, 'task_goal': row['goal'], 'exposure': exposure}

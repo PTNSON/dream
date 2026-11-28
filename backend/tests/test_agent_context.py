@@ -158,9 +158,11 @@ class GoalContextPostgresTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await con.fetchval("SELECT count(*) FROM exploration_nodes"), before)
 
     async def test_overview_and_detail_supply_lineage_without_cross_task_edges(self):
-        asset = await self.store.insert_asset("endpoint", {"url": "https://example.test/item"}, self.intent)
-        child = await self.store.add_intent("follow finding", [asset], [self.fact, self.finding])
-        observed = await self.store.record_fact(child, "new observation", asset_ids=[asset])
+        await self.store.add_task_scope("url", "https://example.test")
+        target = (await self.store.campaign_target())["id"]
+        exposure = (await self.store.add_exposure(target, "https://example.test/item", asset_type="endpoint"))["id"]
+        child = await self.store.add_intent("follow finding", [self.fact, self.finding], exposure_id=exposure)
+        observed = await self.store.record_fact(child, "new observation")
         other = await Store.create_task(self.pool, "other")
         foreign = await other.record_fact(0, "never leak this")
         async with self.pool.acquire() as con:
@@ -170,7 +172,7 @@ class GoalContextPostgresTests(unittest.IsolatedAsyncioTestCase):
         detail = await self.store.node_detail(child)
         self.assertEqual(detail["parents"], [self.fact, self.finding])
         self.assertEqual(detail["yields"], [observed])
-        self.assertEqual(detail["asset_ids"], [asset])
+        self.assertEqual(detail["exposure_id"], exposure)
         overview = await self.store.graph_overview()
         intent = next(n for n in overview["open_intents"] if n["id"] == child)
         self.assertEqual(intent["parents"], detail["parents"])

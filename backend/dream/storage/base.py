@@ -1,7 +1,7 @@
-"""StoreBase — connection scope, task lifecycle, and shared edge/anchor helpers.
+"""StoreBase — connection scope, task lifecycle, and the shared edge helper.
 
 The full Store is assembled from mixins, one concern per file
-(exploration, assets, …).
+(exploration, asm, …).
 """
 from __future__ import annotations
 
@@ -43,7 +43,7 @@ class StoreBase:
 
     @classmethod
     async def create_task(cls, pool: asyncpg.Pool, goal: str, description: str = "", *,
-                          source_task_ids=None, company_ids=None):
+                          source_task_ids=None):
         async with pool.acquire() as con, con.transaction():
             row = await con.fetchrow(
                 "INSERT INTO explorations(goal, description) VALUES($1,$2) RETURNING id",
@@ -57,8 +57,6 @@ class StoreBase:
             )
             from .sources import insert_sources
             await insert_sources(con, row['id'], source_task_ids)
-            from .companies import insert_task_companies
-            await insert_task_companies(con, row['id'], company_ids)
         return cls(pool, row["id"])
 
     async def set_status(self, status: str) -> None:
@@ -76,7 +74,7 @@ class StoreBase:
                 self.exp_id,
             )
 
-    # ---- shared internals (used by the exploration + asset mixins) --------
+    # ---- shared internals (used by the exploration mixin) ------------------
 
     async def _add_edge(self, con: asyncpg.Connection, src: int, dst: int, rel: str) -> None:
         if src == dst:
@@ -87,9 +85,3 @@ class StoreBase:
             self.exp_id, src, dst, rel,
         )
 
-    async def _anchor(self, con: asyncpg.Connection, node_id: int, asset_id: int) -> None:
-        await con.execute(
-            "INSERT INTO exploration_anchors(node_id, asset_id) VALUES($1,$2) "
-            "ON CONFLICT DO NOTHING",
-            node_id, asset_id,
-        )

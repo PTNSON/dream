@@ -168,10 +168,19 @@ CREATE TABLE IF NOT EXISTS exploration_edges (
     created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (exploration_id, src_id, rel, dst_id),
     CONSTRAINT ck_edge_noself CHECK (src_id <> dst_id),
-    CONSTRAINT ck_edge_rel CHECK (rel IN ('spawns','derived_from','yields','proves','covers'))
+    CONSTRAINT ck_edge_rel CHECK (rel IN ('spawns','derived_from','yields','proves','covers','chains_to'))
 );
 CREATE INDEX IF NOT EXISTS idx_expedges_src ON exploration_edges(src_id, rel);
 CREATE INDEX IF NOT EXISTS idx_expedges_dst ON exploration_edges(dst_id, rel);
+-- Exploitation Graph: chains_to = a finding that a later exploit branch builds on (widen existing DBs).
+DO $$ BEGIN
+    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='exploration_edges'::regclass AND conname='ck_edge_rel'
+               AND pg_get_constraintdef(oid) NOT LIKE '%chains_to%') THEN
+        ALTER TABLE exploration_edges DROP CONSTRAINT ck_edge_rel;
+        ALTER TABLE exploration_edges ADD CONSTRAINT ck_edge_rel
+            CHECK (rel IN ('spawns','derived_from','yields','proves','covers','chains_to'));
+    END IF;
+END $$;
 
 -- Legacy derived_from edges were written Intent -> Fact. Normalize only pairs
 -- whose kinds AND task membership establish Fact -> Intent unambiguously.
@@ -249,107 +258,83 @@ CREATE TABLE IF NOT EXISTS agent_events (
 );
 CREATE INDEX IF NOT EXISTS idx_agent_events_session ON agent_events(session_id,id);
 
+-- The ScopeWeaver-era asset graph (companies/assets/anchors/task_scope/asset blocks) was replaced
+-- by Web ASM below: scope lives on asm_targets, surface on asm_exposures. Drop it on upgrade.
+DROP TABLE IF EXISTS exploration_anchors, task_scope, asset_edges, assets, company_scope, companies,
+    asset_block_rules CASCADE;
+
 -- =====================================================================
--- ASSET GRAPH (global, shared) — "what the target is"
--- Dedup keys are computed by code (unique indexes), not by the LLM.
+-- WEB ATTACK SURFACE MANAGEMENT (ASM) — "what the web app exposes"
+-- A target owns its scope; each scan is a snapshot; exposures are the scored
+-- surface a campaign (exploration) works through; drifts diff two snapshots.
 -- =====================================================================
-CREATE TABLE IF NOT EXISTS companies (
-    id BIGSERIAL PRIMARY KEY,
-    name TEXT NOT NULL UNIQUE,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-CREATE TABLE IF NOT EXISTS company_scope (
-    id BIGSERIAL PRIMARY KEY,
-    company_id BIGINT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
-    kind TEXT NOT NULL CHECK (kind IN ('root_domain','subdomain','ip','cidr')),
-    value TEXT NOT NULL,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    UNIQUE(company_id,kind,value)
-);
-CREATE TABLE IF NOT EXISTS assets (
+CREATE TABLE IF NOT EXISTS asm_targets (
     id          BIGSERIAL PRIMARY KEY,
-    type        TEXT NOT NULL CHECK (type IN ('root_domain','subdomain','ip','service','endpoint')),
-    key         TEXT NOT NULL,              -- canonical dedup key computed by code
-    payload     JSONB NOT NULL DEFAULT '{}',
+    name        TEXT NOT NULL,
+    base_url    TEXT NOT NULL UNIQUE,                 -- canonical origin
+    scope_rules JSONB NOT NULL DEFAULT '[]',          -- [{kind,value}] in ScopeRule format
+    profile     TEXT NOT NULL DEFAULT 'quick-web-surface',
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
-    last_seen   TIMESTAMPTZ NOT NULL DEFAULT now()
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-CREATE UNIQUE INDEX IF NOT EXISTS uq_assets_type_key ON assets(type, key);
-ALTER TABLE assets ADD COLUMN IF NOT EXISTS company_id BIGINT REFERENCES companies(id) ON DELETE SET NULL;
-ALTER TABLE assets ADD COLUMN IF NOT EXISTS company_source TEXT;
-ALTER TABLE assets ADD COLUMN IF NOT EXISTS domain TEXT GENERATED ALWAYS AS (payload->>'domain') STORED;
-ALTER TABLE assets ADD COLUMN IF NOT EXISTS root_domain TEXT GENERATED ALWAYS AS (CASE WHEN type='root_domain' THEN payload->>'domain' ELSE payload->>'root_domain' END) STORED;
-ALTER TABLE assets ADD COLUMN IF NOT EXISTS ip TEXT GENERATED ALWAYS AS (payload->>'ip') STORED;
-ALTER TABLE assets ADD COLUMN IF NOT EXISTS url TEXT GENERATED ALWAYS AS (payload->>'url') STORED;
-ALTER TABLE assets ADD COLUMN IF NOT EXISTS method TEXT GENERATED ALWAYS AS (payload->>'method') STORED;
-CREATE INDEX IF NOT EXISTS idx_assets_domain ON assets(domain) WHERE domain IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_assets_ip ON assets(ip) WHERE ip IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_assets_url ON assets(url) WHERE url IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_assets_company ON assets(company_id,id) WHERE company_id IS NOT NULL;
+ALTER TABLE explorations ADD COLUMN IF NOT EXISTS asm_target_id BIGINT REFERENCES asm_targets(id) ON DELETE SET NULL;
 
--- Parent-child hierarchy in the asset graph, computed by code:
--- root_domain -> subdomain -> service -> endpoint, and ip -> service.
-CREATE TABLE IF NOT EXISTS asset_edges (
-    parent_id BIGINT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
-    child_id  BIGINT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
-    rel       TEXT NOT NULL DEFAULT 'contains',
-    PRIMARY KEY (parent_id, child_id),
-    CONSTRAINT ck_asset_edge_noself CHECK (parent_id <> child_id)
+CREATE TABLE IF NOT EXISTS asm_snapshots (
+    id             BIGSERIAL PRIMARY KEY,
+    target_id      BIGINT NOT NULL REFERENCES asm_targets(id) ON DELETE CASCADE,
+    exploration_id BIGINT REFERENCES explorations(id) ON DELETE SET NULL,  -- NULL = manual scan
+    profile        TEXT NOT NULL,
+    status         TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running','completed','partial','failed')),
+    surface        JSONB NOT NULL DEFAULT '[]',       -- [{identifier,method,...}] seen by this scan, for drift
+    error          TEXT,
+    started_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    finished_at    TIMESTAMPTZ
 );
-CREATE INDEX IF NOT EXISTS idx_asset_edges_child ON asset_edges(child_id);
+CREATE INDEX IF NOT EXISTS idx_asm_snapshots_target ON asm_snapshots(target_id, id DESC);
 
--- Bridge between the two graphs: anchors an intent/fact/finding to an asset.
-CREATE TABLE IF NOT EXISTS exploration_anchors (
-    node_id  BIGINT NOT NULL REFERENCES exploration_nodes(id) ON DELETE CASCADE,
-    asset_id BIGINT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
-    PRIMARY KEY (node_id, asset_id)
+CREATE TABLE IF NOT EXISTS asm_exposures (
+    id             BIGSERIAL PRIMARY KEY,
+    target_id      BIGINT NOT NULL REFERENCES asm_targets(id) ON DELETE CASCADE,
+    exploration_id BIGINT REFERENCES explorations(id) ON DELETE CASCADE,  -- NULL = manual scan inventory
+    snapshot_id    BIGINT REFERENCES asm_snapshots(id) ON DELETE SET NULL, -- scan that first saw it
+    identifier     TEXT NOT NULL,                     -- normalized URL (see asm/scoring.py)
+    method         TEXT NOT NULL DEFAULT 'GET',
+    asset_type     TEXT NOT NULL CHECK (asset_type IN
+                       ('endpoint','api_route','js_route','api_doc','exposed_file','auth_surface','static_asset')),
+    params         JSONB NOT NULL DEFAULT '[]',
+    tech_stack     JSONB NOT NULL DEFAULT '[]',
+    auth_required  BOOLEAN,                           -- NULL = unknown
+    exposure_score INT NOT NULL DEFAULT 0 CHECK (exposure_score BETWEEN 0 AND 100),
+    risk_factors   JSONB NOT NULL DEFAULT '[]',
+    source         TEXT NOT NULL CHECK (source IN ('asm_prescan','agent_runtime')),
+    test_status    TEXT NOT NULL DEFAULT 'untested' CHECK (test_status IN
+                       ('untested','queued','testing','tested','exploited','ignored')),
+    findings_count INT NOT NULL DEFAULT 0 CHECK (findings_count >= 0),
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT uq_asm_exposure UNIQUE NULLS NOT DISTINCT (target_id, exploration_id, identifier, method)
 );
-CREATE INDEX IF NOT EXISTS idx_anchors_asset ON exploration_anchors(asset_id,node_id);
+-- Orchestrator read path: a campaign's untested surface, highest risk first.
+CREATE INDEX IF NOT EXISTS idx_asm_exposures_queue ON asm_exposures(exploration_id, test_status, exposure_score DESC);
+CREATE INDEX IF NOT EXISTS idx_asm_exposures_target ON asm_exposures(target_id, exposure_score DESC);
 
--- Per-task authorized scope membership filters the task's targeted assets for coverage.
-CREATE TABLE IF NOT EXISTS task_scope (
-    exploration_id BIGINT NOT NULL REFERENCES explorations(id) ON DELETE CASCADE,
-    asset_id       BIGINT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
-    PRIMARY KEY (exploration_id, asset_id)
+CREATE TABLE IF NOT EXISTS asm_drifts (
+    id                   BIGSERIAL PRIMARY KEY,
+    target_id            BIGINT NOT NULL REFERENCES asm_targets(id) ON DELETE CASCADE,
+    snapshot_id          BIGINT NOT NULL REFERENCES asm_snapshots(id) ON DELETE CASCADE,
+    previous_snapshot_id BIGINT REFERENCES asm_snapshots(id) ON DELETE SET NULL,
+    identifier           TEXT NOT NULL,
+    method               TEXT NOT NULL,
+    change               TEXT NOT NULL CHECK (change IN ('added','removed','changed')),
+    detail               JSONB NOT NULL DEFAULT '{}',
+    created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (snapshot_id, identifier, method)
 );
--- Per-task typed authorization; NULL retains legacy scope interpretation.
--- Keep this outside the global mutable asset payload so tasks cannot change each other's rules.
-ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS scope_rules JSONB;
-CREATE INDEX IF NOT EXISTS idx_task_scope_asset ON task_scope(asset_id,exploration_id);
--- Keep legacy asset memberships while allowing typed scope and company rows.
-ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS id BIGSERIAL;
-DO $$ BEGIN
-    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='task_scope'::regclass AND conname='task_scope_pkey') THEN
-        ALTER TABLE task_scope DROP CONSTRAINT task_scope_pkey;
-    END IF;
-END $$;
-ALTER TABLE task_scope ALTER COLUMN asset_id DROP NOT NULL;
-DO $$ BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='task_scope'::regclass AND conname='task_scope_id_pkey') THEN
-        ALTER TABLE task_scope ADD CONSTRAINT task_scope_id_pkey PRIMARY KEY(id);
-    END IF;
-END $$;
-DO $$ BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='task_scope'::regclass AND conname='task_scope_exploration_asset_key') THEN
-        ALTER TABLE task_scope ADD CONSTRAINT task_scope_exploration_asset_key UNIQUE(exploration_id,asset_id);
-    END IF;
-END $$;
-ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS kind TEXT;
-ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS company_id BIGINT REFERENCES companies(id) ON DELETE CASCADE;
-ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS domain TEXT;
-ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS net CIDR;
-ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS value TEXT;
-ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS source TEXT;
-CREATE UNIQUE INDEX IF NOT EXISTS uq_task_scope_typed ON task_scope(exploration_id,kind,value,source) WHERE kind IS NOT NULL;
-CREATE UNIQUE INDEX IF NOT EXISTS uq_task_scope_company ON task_scope(exploration_id,company_id) WHERE kind='company';
-INSERT INTO task_scope(exploration_id,kind,domain,net,value,source)
-SELECT DISTINCT ts.exploration_id, r->>'kind',
-    CASE WHEN r->>'kind' IN ('root_domain','subdomain') THEN r->>'value' END,
-    CASE WHEN r->>'kind' IN ('ip','cidr') THEN (r->>'value')::cidr END,
-    r->>'value', 'manual'
-FROM task_scope ts CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(ts.scope_rules)='array' THEN ts.scope_rules ELSE '[]'::jsonb END) r
-WHERE ts.asset_id IS NOT NULL AND r ? 'kind' AND r ? 'value'
-ON CONFLICT DO NOTHING;
+CREATE INDEX IF NOT EXISTS idx_asm_drifts_target ON asm_drifts(target_id, snapshot_id DESC);
+
+-- Links an Exploitation Graph node (intent or finding) to the exposure it works on.
+ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS exposure_id BIGINT REFERENCES asm_exposures(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS idx_expnodes_exposure ON exploration_nodes(exposure_id) WHERE exposure_id IS NOT NULL;
 
 -- Manual Reporter/Retester jobs. A running job is never automatically replayed.
 CREATE TABLE IF NOT EXISTS operation_jobs (
@@ -732,19 +717,14 @@ BEGIN
     ELSIF TG_TABLE_NAME='finding_retests' THEN
         SELECT exploration_id INTO tid FROM exploration_nodes WHERE id=(r->>'finding_id')::bigint;
         payload:=payload||jsonb_build_object('id',r->>'id','finding_id',r->>'finding_id','conclusion',r->>'conclusion','finalized',r->'finalized');
-    ELSIF TG_TABLE_NAME='exploration_anchors' THEN
-        SELECT exploration_id INTO tid FROM exploration_nodes WHERE id=(r->>'node_id')::bigint;
-        payload:=payload||jsonb_build_object('node_id',r->>'node_id','asset_id',r->>'asset_id');
     ELSIF TG_TABLE_NAME='exploration_edges' THEN
         tid:=(r->>'exploration_id')::bigint;
         payload:=payload||jsonb_build_object('src',r->>'src_id','dst',r->>'dst_id','rel',r->>'rel');
-    ELSIF TG_TABLE_NAME IN ('asset_edges','assets') THEN
-        payload:=payload||(r-'payload');
     ELSE
         tid:=(r->>'exploration_id')::bigint;
         payload:=payload||jsonb_build_object('id',COALESCE(r->>'id',r->>'exploration_id'),'node_id',r->>'node_id',
             'state',r->>'state','control_action',r->>'control_action','owner',r->>'owner','kind',r->>'kind');
-        payload:=payload||jsonb_build_object('agent',r->>'agent','phase',r->>'phase','finding_id',r->>'finding_id','asset_id',r->>'asset_id','conversation_id',r->>'conversation_id','session_id',r->>'session_id');
+        payload:=payload||jsonb_build_object('agent',r->>'agent','phase',r->>'phase','finding_id',r->>'finding_id','conversation_id',r->>'conversation_id','session_id',r->>'session_id');
     END IF;
     IF tid IS NOT NULL AND NOT EXISTS(SELECT 1 FROM explorations WHERE id=tid) THEN tid:=NULL; END IF;
     xid:=txid_current();
@@ -754,8 +734,8 @@ BEGIN
 END $$;
 DO $$ DECLARE name text;
 BEGIN
-    FOREACH name IN ARRAY ARRAY['explorations','exploration_nodes','exploration_edges','exploration_anchors',
-        'assets','asset_edges','task_scope','task_executions','agent_sessions','agent_events','evidence','activity',
+    FOREACH name IN ARRAY ARRAY['explorations','exploration_nodes','exploration_edges',
+        'task_executions','agent_sessions','agent_events','evidence','activity',
         'task_chat_conversations','task_chat_turns','task_directives',
         'finding_retests','operation_jobs'] LOOP
         EXECUTE format('DROP TRIGGER IF EXISTS dream_ui_outbox ON %I',name);
@@ -809,16 +789,6 @@ CREATE TABLE IF NOT EXISTS system_governance (
     singleton BOOLEAN PRIMARY KEY DEFAULT true CHECK (singleton),
     intercept_tools TEXT[],
     notifications_enabled BOOLEAN NOT NULL DEFAULT true
-);
-
-CREATE TABLE IF NOT EXISTS asset_block_rules (
-    id BIGSERIAL PRIMARY KEY,
-    enabled BOOLEAN NOT NULL DEFAULT true,
-    kind TEXT NOT NULL CHECK (kind IN (
-        'exact_domain', 'exact_ip', 'exact_url', 'fuzzy_domain', 'fuzzy_ip', 'fuzzy_url', 'cidr'
-    )),
-    pattern TEXT NOT NULL,
-    note TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS notification_deliveries (

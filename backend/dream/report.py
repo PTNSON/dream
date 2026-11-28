@@ -1,6 +1,6 @@
 """Report rendering — turn report_data() into Markdown or JSON.
 
-Renders findings + assets + summary.
+Renders findings + attack surface + summary.
 """
 from __future__ import annotations
 
@@ -46,7 +46,7 @@ def render_summary(task: dict, coverage: dict, findings: list[dict]) -> str:
         out += [f'**Objective:** {objective}', '']
     total = coverage['in_scope']
     out += ['## Summary', '', f'- **Confirmed findings:** {len(confirmed)}',
-            f"- **Asset coverage:** {coverage['tested']} of {total} tested ({coverage['pct']}%)", '']
+            f"- **Attack-surface coverage:** {coverage['tested']} of {total} exposures tested ({coverage['pct']}%)", '']
     if counts:
         out += [' · '.join(f'{level.title()} {counts[level]}' for level in _SEVERITY_ORDER if level in counts), '']
     out += ['## Findings', '']
@@ -72,10 +72,10 @@ def render_markdown(data: dict) -> str:
         out.append(f"- **Description:** {t['description']}")
     out.append(f"- **Status:** {t.get('status','')}")
     out.append(f"- **Planner rounds:** {t.get('round_no', 0)}")
-    out.append(f"- **Coverage:** {cov['tested']}/{cov['in_scope']} in-scope assets "
+    out.append(f"- **Coverage:** {cov['tested']}/{cov['in_scope']} attack-surface exposures tested "
                f"({cov['pct']}%)")
     out.append(f"- **Findings:** {len(data['findings'])} · **Facts:** {len(data['facts'])} · "
-               f"**Assets:** {len(data['assets'])}")
+               f"**Exposures:** {len(data['attack_surface'])}")
     out.append("")
 
     # Goals
@@ -171,25 +171,18 @@ def render_markdown(data: dict) -> str:
         out.append("_No facts recorded._")
     out.append("")
 
-    # Assets
-    out.append("## Assets")
+    # Attack surface
+    out.append("## Attack surface")
     out.append("")
-    if data["assets"]:
-        by_type: dict[str, list[dict]] = {}
-        for a in data["assets"]:
-            by_type.setdefault(a["type"], []).append(a)
-        for atype in ("root_domain", "subdomain", "ip", "service", "endpoint"):
-            items = by_type.get(atype)
-            if not items:
-                continue
-            out.append(f"### {atype} ({len(items)})")
-            for a in items:
-                parents = ", ".join(p["key"] for p in a.get("parents", []))
-                parent = f" · parent: {parents}" if parents else ""
-                out.append(f"- `{a['key']}`{parent}")
-            out.append("")
+    if data["attack_surface"]:
+        out.append("| Score | Method | Exposure | Type | Status | Findings |")
+        out.append("|---:|---|---|---|---|---:|")
+        for x in data["attack_surface"]:
+            exposure = str(x["identifier"]).replace("|", "\\|")
+            out.append(f"| {x['exposure_score']} | {x['method']} | `{exposure}` | {x['asset_type']} | "
+                       f"{x['test_status']} | {x['findings_count']} |")
     else:
-        out.append("_No assets recorded._")
+        out.append("_No attack surface recorded._")
     out.append("")
 
     return "\n".join(out)

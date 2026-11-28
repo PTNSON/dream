@@ -6,7 +6,6 @@ Point the DSN at a dedicated test database (see tests/README.md).
 import os
 import unittest
 import uuid
-from unittest.mock import patch
 
 import asyncpg
 
@@ -36,16 +35,10 @@ class ExplorationTests(unittest.IsolatedAsyncioTestCase):
         async with self.pool.acquire() as con:
             await con.execute(_SCHEMA)
         self.store = await Store.create_task(self.pool, "graph regression")
-        await self.store.add_task_scope("root_domain", "example.test")
-        self.assets = [await self.store.insert_asset(
-            "endpoint", {"url": f"https://example.test/{name}"}, owner_node=None,
-        ) for name in ("a", "b", "c")]
-        self.intent = await self.store.add_intent("check three endpoints", self.assets)
-
-    async def anchors(self, node_id):
-        async with self.pool.acquire() as con:
-            return [r["asset_id"] for r in await con.fetch(
-                "SELECT asset_id FROM exploration_anchors WHERE node_id=$1 ORDER BY asset_id", node_id)]
+        await self.store.add_task_scope("url", "https://example.test")
+        target = (await self.store.campaign_target())["id"]
+        self.exposure = (await self.store.add_exposure(target, "https://example.test/a", asset_type="endpoint"))["id"]
+        self.intent = await self.store.add_intent("check endpoint a", exposure_id=self.exposure)
 
     async def edges(self):
         async with self.pool.acquire() as con:
@@ -56,140 +49,34 @@ class ExplorationTests(unittest.IsolatedAsyncioTestCase):
     async def counts(self):
         async with self.pool.acquire() as con:
             return tuple([await con.fetchval(f"SELECT count(*) FROM {table}") for table in (
-                "exploration_nodes", "exploration_edges", "exploration_anchors")])
+                "exploration_nodes", "exploration_edges")]) + tuple(await con.fetchrow(
+                "SELECT test_status, findings_count FROM asm_exposures WHERE id=$1", self.exposure))
 
-    async def assert_coverage(self, tested, total=6):
-        overview = await self.store.graph_overview()
-        self.assertEqual(overview["coverage"], {
-            "in_scope": total, "tested": tested,
-            "pct": round(tested / total * 100, 1) if total else 0.0,
-        })
-
-    async def test_only_fact_anchors_mark_selected_assets_tested(self):
-        await self.assert_coverage(0)
-        fact = await self.store.record_fact(self.intent, "A concluded", asset_ids=[self.assets[0]])
-        self.assertEqual(await self.anchors(fact), self.assets[:1])
-        await self.assert_coverage(1)
-        finding = await self.store.report_finding(
-            self.intent, "B issue", asset_ids=[self.assets[1], self.assets[1]])
-        self.assertEqual(await self.anchors(finding), self.assets[1:2])
-        await self.assert_coverage(1)
-        # Multiple facts on one asset count once; C remains untested.
-        fact2 = await self.store.record_fact(self.intent, "A more detail", asset_ids=[self.assets[0]] * 2)
-        await self.assert_coverage(1)
-        self.assertEqual(await self.store.facts_yielded(self.intent), [fact, fact2])
-        edges = await self.edges()
-        self.assertIn((self.intent, "yields", fact), edges)
-        self.assertIn((self.intent, "yields", finding), edges)
-        self.assertEqual((await self.store._source_intent(finding))["id"], self.intent)
-
-    async def test_omitted_none_and_empty_never_inherit_even_single_asset_intent(self):
-        single = await self.store.add_intent("only A", self.assets[:1])
-        for write in (self.store.record_fact, self.store.report_finding):
-            for intent in (self.intent, single):
-                for kwargs in ({}, {"asset_ids": None}, {"asset_ids": []}):
-                    with self.subTest(write=write.__name__, intent=intent, kwargs=kwargs):
-                        nid = await write(intent, "legacy/unassociated result", **kwargs)
-                        self.assertEqual(await self.anchors(nid), [])
-        await self.assert_coverage(0)
-
-    async def test_invalid_assets_and_intents_leave_no_partial_writes(self):
+    async def test_results_under_foreign_or_non_intent_nodes_leave_no_partial_writes(self):
         other = await Store.create_task(self.pool, "another task")
         other_intent = await other.add_intent("other intent")
-        foreign_asset = await other.insert_asset(
-            "endpoint", {"url": "https://example.test/foreign"}, owner_node=other_intent)
-        unassociated = await self.store.insert_asset(
-            "endpoint", {"url": "https://example.test/unassociated"}, owner_node=None)
         goal = await self.store.add_goal("not an intent")
         for write in (self.store.record_fact, self.store.report_finding):
-            for ids in ([0], [-1], [True], ["bad"], [1.5], [2**63], "bad", [None],
-                        [999999999], [foreign_asset], [unassociated],
-                        [self.assets[0], foreign_asset]):
-                with self.subTest(write=write.__name__, ids=ids):
-                    before = await self.counts()
-                    with self.assertRaisesRegex(ValueError, "asset_ids"):
-                        await write(self.intent, "invalid", asset_ids=ids)
-                    self.assertEqual(await self.counts(), before)
             for intent in (other_intent, goal, 999999999):
                 with self.subTest(write=write.__name__, intent=intent):
                     before = await self.counts()
                     with self.assertRaisesRegex(ValueError, "not an intent in this task"):
-                        await write(intent, "invalid", asset_ids=self.assets[:1])
+                        await write(intent, "invalid")
                     self.assertEqual(await self.counts(), before)
-        await self.assert_coverage(0, total=8)
 
-    async def test_task_assets_scope_members_and_new_discoveries_are_accepted(self):
-        # Results may concern another intent's asset in this task, not just the source intent.
-        empty_intent = await self.store.add_intent("discovery")
-        discovered = await self.store.insert_asset(
-            "endpoint", {"url": "https://example.test/new"}, owner_node=empty_intent)
-        fact = await self.store.record_fact(self.intent, "new result", asset_ids=[discovered])
-        self.assertEqual(await self.anchors(fact), [discovered])
-        finding = await self.store.report_finding(empty_intent, "existing A", asset_ids=self.assets[:1])
-        self.assertEqual(await self.anchors(finding), self.assets[:1])
-        async with self.pool.acquire() as con:
-            scope_id = await con.fetchval(
-                "SELECT asset_id FROM task_scope WHERE exploration_id=$1 AND asset_id IS NOT NULL", self.store.exp_id)
-        scoped = await self.store.record_fact(empty_intent, "scope result", asset_ids=[scope_id])
-        self.assertEqual(await self.anchors(scoped), [scope_id])
-        await self.assert_coverage(2, total=7)
-
-    async def test_anchor_failure_rolls_back_node_yields_and_all_anchors(self):
-        for write in (self.store.record_fact, self.store.report_finding):
-            anchor = self.store._anchor
-
-            async def fail_second(con, nid, aid):
-                await anchor(con, nid, aid)
-                if aid == self.assets[1]:
-                    raise RuntimeError("simulated anchor failure")
-
-            before = await self.counts()
-            with patch.object(self.store, "_anchor", side_effect=fail_second):
-                with self.assertRaisesRegex(RuntimeError, "anchor failure"):
-                    await write(self.intent, "must rollback", asset_ids=self.assets[:2])
-            self.assertEqual(await self.counts(), before)
-        await self.assert_coverage(0)
-
-    async def test_worker_tools_write_real_anchors_and_reject_without_notifications(self):
-        from dream.tools.graph import make_worker_graph_tools
-
-        notifications = []
-        tools = {t.name: t for t in make_worker_graph_tools(
-            self.store, self.intent, "worker-test", on_finding=notifications.append)}
-        fact = await tools["record_fact"].ainvoke({"summary": "A", "asset_ids": self.assets[:1]})
-        self.assertTrue(fact.startswith("fact #"), fact)
-        await self.assert_coverage(1)
-        finding = await tools["report_finding"].ainvoke({"title": "B", "asset_ids": self.assets[1:2]})
-        self.assertTrue(finding.startswith("finding #"), finding)
-        self.assertEqual(notifications, ["B"])
-        await self.assert_coverage(1)
+    async def test_rejected_finding_rolls_back_node_edges_and_exposure_status(self):
         before = await self.counts()
-        for name, args in (("record_fact", {"summary": "invalid"}),
-                           ("report_finding", {"title": "invalid"})):
-            result = await tools[name].ainvoke({**args, "asset_ids": [999999999]})
-            self.assertTrue(result.startswith("[rejected]"), result)
+        with self.assertRaises(ValueError):  # evidence binding fails after the node + exposure writes
+            await self.store.report_finding(self.intent, "must roll back",
+                                            traffic_refs=[{"traffic_id": 999999999, "role": "proof"}])
         self.assertEqual(await self.counts(), before)
-        self.assertEqual(notifications, ["B"])
-        async with self.pool.acquire() as con:
-            self.assertEqual(await con.fetchval("SELECT count(*) FROM activity"), 2)
-
-    async def test_coverage_unions_scope_matching_and_task_anchored_assets(self):
-        outside = await self.store.insert_asset(
-            "endpoint", {"url": "https://outside.test/path"}, owner_node=self.intent)
-        subdomain = await self.store.insert_asset(
-            "endpoint", {"url": "https://sub.example.test/path"}, owner_node=self.intent)
-        other = await Store.create_task(self.pool, "other")
-        other_intent = await other.add_intent("other")
-        await other.insert_asset(
-            "endpoint", {"url": "https://example.test/other"}, owner_node=other_intent)
-        await self.store.record_fact(self.intent, "outside result", asset_ids=[outside])
-        await self.assert_coverage(1, total=11)
-        await self.store.report_finding(self.intent, "subdomain result", asset_ids=[subdomain])
-        await self.assert_coverage(1, total=11)
+        self.assertEqual(before[2:], ("queued", 0))
+        await self.store.report_finding(self.intent, "kept")
+        self.assertEqual((await self.counts())[2:], ("exploited", 1))
 
     async def test_derived_from_fact_to_intent_spawns_and_yields_unchanged(self):
         goal = await self.store.add_goal("goal")
-        fact = await self.store.record_fact(self.intent, "upstream", asset_ids=self.assets[:1])
+        fact = await self.store.record_fact(self.intent, "upstream")
         async with self.pool.acquire() as con:
             begin = await con.fetchval(
                 "SELECT id FROM exploration_nodes WHERE exploration_id=$1 AND kind='begin'",

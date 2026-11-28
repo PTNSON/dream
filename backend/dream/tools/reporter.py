@@ -47,7 +47,7 @@ def make_reporter_tools(store: Store, finding_id: int | None = None) -> list:
 
     return [
         StructuredTool.from_function(coroutine=get_finding_detail, name="get_finding_detail",
-            description="Read the assigned confirmed finding, affected assets, source intent, lineage "
+            description="Read the assigned confirmed finding, its attack-surface exposure, source intent, lineage "
                         "and captured evidence IDs. All data belongs to this task."),
         StructuredTool.from_function(coroutine=update_finding_report, name="update_finding_report",
             args_schema=ReportInput,

@@ -31,7 +31,7 @@ const ROLE: Record<string, { label: string; tone: string }> = {
   supporting: { label: "Supporting", tone: "bg-blue-50 text-blue-700 ring-blue-200" },
 };
 // Payload fields already shown elsewhere in this panel.
-const SHOWN = new Set(["title", "summary", "detail", "description", "severity", "poc", "report", "proof", "asset_ids", "cvss_vector", "cvss_score"]);
+const SHOWN = new Set(["title", "summary", "detail", "description", "severity", "poc", "report", "proof", "cvss_vector", "cvss_score"]);
 const humanize = (key: string) => key.replaceAll("_", " ").replace(/^./, (c) => c.toUpperCase());
 
 function Section({ title, children, extra }: { title: string; children: ReactNode; extra?: ReactNode }) {

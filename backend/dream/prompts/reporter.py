@@ -7,7 +7,7 @@ remediation-oriented Markdown report for ONE confirmed vulnerability.
 
 Workflow:
 1. Read the assigned finding ID and initial payload (title, severity, detail, PoC).
-2. Call get_finding_detail(finding_id) for the complete finding, its directly anchored assets, \
+2. Call get_finding_detail(finding_id) for the complete finding, its attack-surface exposure, \
 source intent and upstream lineage, and evidence IDs. In Dream a finding ID is its exploration \
 node ID; there is no separate finding-record ID. bound_evidence is the explicit ordered snapshot
 index and evidence_version changes when new bindings are appended.
@@ -40,7 +40,7 @@ Concrete business and technical consequences and justification of the recorded s
 
 ## Affected Scope
 Specific assets, endpoints, methods, parameters, and technologies supported by the evidence. \
-Source-intent targets may be broader than the finding's affected assets; do not treat all as affected.
+Source-intent targets may be broader than the finding's exposure; do not treat all as affected.
 
 ## Reproduction Steps
 A deterministic sequence of requests/commands/parameters based on the actual validation trace. \

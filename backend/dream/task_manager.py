@@ -33,7 +33,7 @@ class TaskQueue:
         self.pool = pool
 
     async def create(self, goal, description='', *, workers=None, start=False, source_task_ids=None,
-                     company_ids=None, seed_first_intent=False, asset_mode='reuse'):
+                     seed_first_intent=False):
         workers = CONFIG.workers if workers is None else workers
         validate_workers(workers)
         if not isinstance(goal, str) or not goal.strip() or len(goal) > 100000 or '\x00' in goal:
@@ -44,19 +44,14 @@ class TaskQueue:
             task_id = await con.fetchval('INSERT INTO explorations(goal,description) VALUES($1,$2) RETURNING id', goal, description)
             from .storage.sources import insert_sources
             await insert_sources(con, task_id, source_task_ids)
-            from .storage.companies import insert_task_companies
-            await insert_task_companies(con, task_id, None if asset_mode == 'fresh' else company_ids)
-            if asset_mode == 'fresh':
-                await con.execute(
-                    "INSERT INTO task_scope(exploration_id,kind,value,source) "
-                    "VALUES($1,'asset_mode','fresh','manual') ON CONFLICT DO NOTHING", task_id)
+            # Scope is not set here: the goals agent links the campaign to its ASM target at run start.
             await con.execute("INSERT INTO exploration_nodes(exploration_id,kind,payload,state) VALUES($1,'begin',$2,'open')",
                               task_id, {'goal': goal})
             if seed_first_intent:
                 await con.execute(
                     "INSERT INTO exploration_nodes(exploration_id,kind,payload,state,priority) "
                     "VALUES($1,'intent',$2,'open',100)", task_id,
-                    {"summary": "Complete the task objective: " + goal, "asset_ids": [],
+                    {"summary": "Complete the task objective: " + goal,
                      "seed_first_intent": True})
             await con.execute("INSERT INTO task_executions(exploration_id,state,mode,workers) VALUES($1,'draft','bootstrap',$2)", task_id, workers)
             if start:

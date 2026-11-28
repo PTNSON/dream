@@ -36,7 +36,7 @@ class FindingEvidenceToolTests(unittest.IsolatedAsyncioTestCase):
         tool = next(t for t in make_worker_graph_tools(store, 10, 'worker') if t.name == 'report_finding')
         await tool.ainvoke({'title': 'issue', 'traffic_refs': [{'traffic_id': 7, 'role': 'proof'}],
                            'trace_refs': [{'activity_id': 8, 'note': 'command'}]})
-        store.report_finding.assert_awaited_once_with(10, 'issue', '', '', '', asset_ids=None,
+        store.report_finding.assert_awaited_once_with(10, 'issue', '', '', '', '',
             traffic_refs=[{'traffic_id': 7, 'role': 'proof', 'note': ''}],
             trace_refs=[{'activity_id': 8, 'role': 'supporting', 'note': 'command'}])
         for value in (True, '7', 7.0, None):
@@ -83,8 +83,10 @@ class FindingEvidencePostgresTests(unittest.IsolatedAsyncioTestCase):
             await con.execute(_SCHEMA)
             await con.execute(_SCHEMA)
         self.store = await Store.create_task(self.pool, 'Finding evidence contract')
-        self.iid = await self.store.add_intent('original test')
-        self.asset = await self.store.insert_asset('endpoint', {'url': 'https://example.test/item'}, self.iid)
+        await self.store.add_task_scope('url', 'https://example.test')
+        target = (await self.store.campaign_target())['id']
+        self.exposure = (await self.store.add_exposure(target, 'https://example.test/item', asset_type='endpoint'))['id']
+        self.iid = await self.store.add_intent('original test', exposure_id=self.exposure)
         self.baseline = await self.traffic('baseline')
         self.proof = await self.traffic('proof')
         self.unrelated = await self.traffic('unrelated')
@@ -97,7 +99,7 @@ class FindingEvidencePostgresTests(unittest.IsolatedAsyncioTestCase):
             {'method': 'GET', 'body': body}, {'status': 200, 'body': body}, node_id=None)
 
     async def finding(self):
-        return await self.store.report_finding(self.iid, 'confirmed issue', poc='original PoC', asset_ids=[self.asset],
+        return await self.store.report_finding(self.iid, 'confirmed issue', poc='original PoC',
             traffic_refs=[{'traffic_id': self.baseline, 'role': 'baseline'}, {'traffic_id': self.proof, 'role': 'proof'},
                           {'traffic_id': self.proof, 'role': 'supporting'}],
             trace_refs=[{'activity_id': self.activity, 'role': 'verification'}])
@@ -105,8 +107,9 @@ class FindingEvidencePostgresTests(unittest.IsolatedAsyncioTestCase):
     async def counts(self):
         async with self.pool.acquire() as con:
             return tuple([await con.fetchval(f'SELECT count(*) FROM {table}') for table in
-                ('exploration_nodes','exploration_edges','exploration_anchors',
-                 'finding_evidence_snapshots','finding_evidence_bindings')])
+                ('exploration_nodes','exploration_edges',
+                 'finding_evidence_snapshots','finding_evidence_bindings')]) + (
+                await con.fetchval('SELECT findings_count FROM asm_exposures WHERE id=$1', self.exposure),)
 
     async def test_atomic_recording_preserves_order_roles_and_optional_legacy_behavior(self):
         fid = await self.finding()
@@ -135,7 +138,7 @@ class FindingEvidencePostgresTests(unittest.IsolatedAsyncioTestCase):
                                 ([{'traffic_id': 99999999}], None), ([{'traffic_id': True}], None)):
             before = await self.counts()
             with self.assertRaises(ValueError):
-                await self.store.report_finding(self.iid, 'must roll back', asset_ids=[self.asset], traffic_refs=traffic, trace_refs=traces)
+                await self.store.report_finding(self.iid, 'must roll back', traffic_refs=traffic, trace_refs=traces)
             self.assertEqual(await self.counts(), before)
 
     async def test_database_failure_after_snapshot_insert_rolls_back_everything(self):

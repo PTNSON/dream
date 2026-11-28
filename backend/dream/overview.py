@@ -34,8 +34,9 @@ class OverviewReads:
             """)
             severities = {key: 0 for key in ('critical','high','medium','low','info','unrated')}
             severities.update({row['severity']: row['count'] for row in severity})
-            asset_types = [dict(row) for row in await con.fetch(
-                'SELECT type,count(*) AS count FROM assets GROUP BY type ORDER BY count(*) DESC,type')]
+            exposure_types = [dict(row) for row in await con.fetch(
+                'SELECT asset_type AS type,count(*) AS count FROM asm_exposures '
+                'GROUP BY asset_type ORDER BY count(*) DESC,asset_type')]
             tool_calls = await con.fetchval("""
                 SELECT count(*) FROM agent_events v JOIN agent_sessions s ON s.id=v.session_id
                 JOIN explorations e ON e.id=s.exploration_id
@@ -114,12 +115,12 @@ class OverviewReads:
                 'running_tasks': sum(state_counts.get(key,0) for key in ('running','pausing','stopping')),
                 'queued_tasks': state_counts.get('queued',0), 'completed_tasks': state_counts.get('achieved',0),
                 'findings_total': sum(severities.values()), 'critical_findings': severities['critical'],
-                'high_findings': severities['high'], 'assets_total': sum(row['count'] for row in asset_types),
+                'high_findings': severities['high'], 'exposures_total': sum(row['count'] for row in exposure_types),
                 'tool_calls': tool_calls,
                 'traffic_total': sum(row['count'] for row in traffic_status),
             },
             'task_states': [{'state': key, 'count': value} for key,value in sorted(state_counts.items())],
-            'severity': severities, 'asset_types': asset_types, 'trend': trend,
+            'severity': severities, 'exposure_types': exposure_types, 'trend': trend,
             'recent_tasks': tasks, 'recent_findings': findings, 'activity': activity,
             'activity_counts': dict(Counter(row['kind'] for row in activity)),
             'traffic_status': traffic_status, 'token_usage': token_usage,

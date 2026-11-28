@@ -354,9 +354,8 @@ class Engine:
         """Restore worker conversations; pending tools no longer require manual skip."""
         for iid in owner.candidates:
             intent = await self.store.node_detail(iid)
-            assets = await self.store.assets_by_ids((intent.get('payload') or {}).get('asset_ids') or [])
             worker = agents.build_worker_agent(self.store, iid, 'recovery', self._domain(iid),
-                self._intent_dir(iid), self._worker_system(intent, assets), skill_names=self._skills_worker)
+                self._intent_dir(iid), self._worker_system(intent), skill_names=self._skills_worker)
             config = {'configurable': {'thread_id': f'intent-{iid}'}}
             try:
                 async with asyncio.timeout(10):
@@ -670,8 +669,7 @@ class Engine:
                 state, reason = 'exhausted', 'original intent time budget expired'
                 return
             overview = await self.store.context_overview() if issubclass(type(self.store), Store) else await self.store.graph_overview()
-            assets = await self.store.assets_by_ids((intent.get('payload') or {}).get('asset_ids') or [])
-            system_prompt = self._worker_system(intent, assets)
+            system_prompt = self._worker_system(intent)
             worker = agents.build_worker_agent(
                 self.store, iid, name, self._domain(iid), self._intent_dir(iid), system_prompt,
                 skill_names=self._skills_worker,
@@ -799,7 +797,7 @@ class Engine:
                          "advancing intent; otherwise zero is fine. Do not duplicate existing intents.")
         return self._constraints + "\n".join(parts)
 
-    def _worker_system(self, intent: dict, assets: list[dict] | None = None) -> str:
+    def _worker_system(self, intent: dict) -> str:
         """Role + operating constraints + PINNED intent mandate — rebuilt each run, never
         compacted (the mandate is pinned in the system prompt for exactly this reason)."""
         payload = intent.get("payload") or {}
@@ -807,11 +805,11 @@ class Engine:
             "\n\n[Your assigned intent — the ONLY task for this run; execute it, record facts, "
             "then stop]:\n"
             f"{json.dumps(payload, ensure_ascii=False)}\n"
-            f"Target asset details: {json.dumps(assets or [], ensure_ascii=False, default=str)}\n"
             f"Your intent id is {intent['id']} (already bound to record_fact / report_finding).\n"
-            "Pass only the relevant asset_ids from this intent or insert_asset to those tools; "
-            "omitting asset_ids creates no asset anchors.\n"
-            "Execute THIS intent only. Produce facts/assets/findings, then stop."
+            "If the intent carries an exposure, that exposure is your EntryPoint; your facts and "
+            "findings are linked to it automatically. Register NEW in-scope surface with "
+            "register_surface_exposure.\n"
+            "Execute THIS intent only. Produce facts/findings, then stop."
         )
         constraints = ("\n\n" + self._constraints.strip()) if self._constraints else ""
         return self._worker_body + constraints + mandate

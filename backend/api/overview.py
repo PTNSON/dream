@@ -17,7 +17,7 @@ class Summary(BaseModel):
     findings_total: int
     critical_findings: int
     high_findings: int
-    assets_total: int
+    exposures_total: int
     tool_calls: int
     traffic_total: int
 
@@ -63,7 +63,7 @@ class Day(BaseModel):
     findings: int
 
 
-class AssetType(BaseModel):
+class ExposureType(BaseModel):
     type: str
     count: int
 
@@ -122,7 +122,7 @@ class Overview(BaseModel):
     summary: Summary
     severity: dict[str, int]
     task_states: list[TaskState]
-    asset_types: list[AssetType]
+    exposure_types: list[ExposureType]
     trend: list[Day]
     recent_tasks: list[Task]
     recent_findings: list[Finding]

@@ -1,7 +1,7 @@
 """ReportMixin — assemble a structured export of a task from both graphs.
 
-Pulls together goals, findings (with evidence + retests + lineage), facts, assets (with
-company + hierarchy) and coverage into one dict the report renderer turns into Markdown/JSON.
+Pulls together goals, findings (with evidence + retests + lineage + exposure), facts, the
+campaign's attack surface and coverage into one dict the report renderer turns into Markdown/JSON.
 """
 from __future__ import annotations
 
@@ -73,9 +73,10 @@ class ReportMixin:
         for key in ('report_evidence_version', 'report_status', 'report_stale'):
             finding[key] = bound[key]
         async with self.pool.acquire() as con:
-            finding["assets"] = [dict(r) for r in await con.fetch(
-                "SELECT a.id, a.type, a.key, a.payload FROM exploration_anchors ea "
-                "JOIN assets a ON a.id=ea.asset_id WHERE ea.node_id=$1 ORDER BY a.id", finding_id)]
+            exposure = await con.fetchrow(
+                "SELECT x.id, x.identifier, x.method, x.asset_type, x.exposure_score, x.test_status "
+                "FROM exploration_nodes n JOIN asm_exposures x ON x.id=n.exposure_id WHERE n.id=$1", finding_id)
+            finding["exposure"] = dict(exposure) if exposure else None
             finding["intent_parents"] = [dict(r) for r in await con.fetch(
                 "SELECT n.id, n.kind, n.state, n.payload, e.rel FROM exploration_edges e "
                 "JOIN exploration_nodes n ON n.id=e.src_id AND n.exploration_id=$1 "
@@ -94,13 +95,6 @@ class ReportMixin:
                 "LIMIT 1",
                 self.exp_id, node_id)
         return dict(row) if row else None
-
-    async def _asset_parents(self, asset_id: int) -> list[dict]:
-        async with self.pool.acquire() as con:
-            rows = await con.fetch(
-                "SELECT a.id, a.type, a.key FROM asset_edges e "
-                "JOIN assets a ON a.id=e.parent_id WHERE e.child_id=$1", asset_id)
-        return [dict(r) for r in rows]
 
     async def report_data(self) -> dict:
         async with self.pool.acquire() as con:
@@ -131,20 +125,11 @@ class ReportMixin:
                 "source_intent": (src or {}).get("payload", {}).get("summary") if src else None,
             })
 
-        # Per-task: only assets THIS task touched (anchored by its nodes), not the whole
-        # globally-shared asset table.
         async with self.pool.acquire() as con:
-            asset_rows = await con.fetch(
-                "SELECT DISTINCT a.id, a.type, a.key, a.payload FROM exploration_anchors ea "
-                "JOIN exploration_nodes n ON n.id=ea.node_id AND n.exploration_id=$1 "
-                "JOIN assets a ON a.id=ea.asset_id ORDER BY a.id", self.exp_id)
-        assets = []
-        for a in asset_rows:
-            assets.append({
-                "id": a["id"], "type": a["type"], "key": a["key"],
-                "parents": await self._asset_parents(a["id"]),
-                "payload": a["payload"],
-            })
+            surface = [dict(r) for r in await con.fetch(
+                "SELECT id, identifier, method, asset_type, exposure_score, auth_required, test_status, "
+                "findings_count, source FROM asm_exposures WHERE exploration_id=$1 "
+                "ORDER BY exposure_score DESC, id", self.exp_id)]
 
         return {
             "task": {k: (str(v) if k == "created_at" else v) for k, v in dict(task).items()},
@@ -154,5 +139,5 @@ class ReportMixin:
                       for g in overview["goals"]],
             "findings": findings,
             "facts": facts,
-            "assets": assets,
+            "attack_surface": surface,
         }

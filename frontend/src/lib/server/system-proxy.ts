@@ -10,17 +10,17 @@ const id = "[1-9][0-9]{0,18}";
 const maxSkillArchive = 10 * 1024 * 1024;
 const routes: Record<string, RegExp> = {
   GET: new RegExp(
-    `^(?:traffic(?:/hosts|/export)?|catalog|stats|agents(?:/${key}(?:/prompts|/triggers)?)?|profiles|mcp|tools|custom-tools|skills(?:/${key}(?:/file|/usage)?)?|assets(?:/graph|/list|/${id}(?:/neighbors|/tasks)?)?|companies|findings(?:/(?:meta|groups|asset-tree|export|${id}))?|events/(?:history|cursor)|intercept/(?:scope|rules|approvals(?:/(?:history|pending|${id}))?)|asset-blocks|notifications/(?:settings|deliveries))$`,
+    `^(?:traffic(?:/hosts|/export)?|catalog|stats|agents(?:/${key}(?:/prompts|/triggers)?)?|profiles|mcp|tools|custom-tools|skills(?:/${key}(?:/file|/usage)?)?|asm/(?:profiles|exposures|targets(?:/${id}(?:/summary|/snapshots|/drifts)?)?)|findings(?:/(?:meta|groups|export|${id}))?|events/(?:history|cursor)|intercept/(?:scope|rules|approvals(?:/(?:history|pending|${id}))?)|notifications/(?:settings|deliveries))$`,
   ),
   POST: new RegExp(
-    `^(?:agents|agents/${key}/prompt/reset|agents/${key}/triggers|mcp/${key}/discover|skills(?:/upload|/${key}/(?:file|directory))?|asset-blocks|companies(?:/${id}/scope)?|intercept/(?:rules|approvals/${id}/decide))$`,
+    `^(?:agents|agents/${key}/prompt/reset|agents/${key}/triggers|mcp/${key}/discover|skills(?:/upload|/${key}/(?:file|directory))?|asm/targets(?:/${id}/scans)?|intercept/(?:rules|approvals/${id}/decide))$`,
   ),
   PUT: new RegExp(
-    `^(?:profiles|mcp|custom-tools|agents/${key}/(?:config|prompt|bindings|custom-tools|triggers/${id})|skills/${key}/(?:file|meta|visibility)|intercept/(?:scope|rules/${id})|asset-blocks/${id}|companies/${id}|assets/${id}/company|notifications/settings)$`,
+    `^(?:profiles|mcp|custom-tools|agents/${key}/(?:config|prompt|bindings|custom-tools|triggers/${id})|skills/${key}/(?:file|meta|visibility)|intercept/(?:scope|rules/${id})|asm/targets/${id}|notifications/settings)$`,
   ),
-  PATCH: new RegExp(`^(?:tools/[A-Za-z][A-Za-z0-9_-]{0,199}|intercept/rules/${id}|asset-blocks/${id})$`),
+  PATCH: new RegExp(`^(?:tools/[A-Za-z][A-Za-z0-9_-]{0,199}|intercept/rules/${id}|asm/exposures/${id})$`),
   DELETE: new RegExp(
-    `^(?:traffic/hosts|(?:agents|profiles|mcp)/${key}|custom-tools/${toolKey}|skills/${key}(?:/file)?|agents/${key}/triggers/${id}|intercept/rules/${id}|asset-blocks/${id}|companies/${id}(?:/scope/${id})?)$`,
+    `^(?:traffic/hosts|(?:agents|profiles|mcp)/${key}|custom-tools/${toolKey}|skills/${key}(?:/file)?|agents/${key}/triggers/${id}|intercept/rules/${id}|asm/targets/${id})$`,
   ),
 };
 
@@ -125,7 +125,7 @@ export async function proxySystem(request: NextRequest, parts: string[]) {
             "severity",
             "category",
             "task_id",
-            "asset_id",
+            "exposure_id",
             "unlinked",
             "order",
             "page",
@@ -140,6 +140,7 @@ export async function proxySystem(request: NextRequest, parts: string[]) {
             "direction",
             "days",
             "host", "contains", "body_contains", "method", "resp_min", "resp_max", "sort",
+            "target_id", "test_status", "asset_type", "min_score", "tech", "offset", "snapshot_id",
           ].includes(key)
         )
           url.searchParams.set(key, value);

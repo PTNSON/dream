@@ -70,11 +70,11 @@ def source_dto(result):
     if not isinstance(result,dict): return result
     # Convert metadata only. Original model/tool evidence payloads are untouched.
     item=dict(result)
-    for key in ('id','finding_id','node_id','intent_id','source_task_id','exploration_id','activity_id','next_after_id','source_id','from_intent'):
+    for key in ('id','finding_id','node_id','intent_id','source_task_id','exploration_id','activity_id','next_after_id','source_id','from_intent','exposure_id'):
         if item.get(key) is not None:item[key]=str(item[key])
     for key in ('nodes','steps','bindings','sources'):
         if key in item:item[key]=source_dto(item[key])
-    for key in ('asset_ids','parents','yields'):
+    for key in ('parents','yields'):
         if key in item:item[key]=[str(value) for value in item[key]]
     return item
 

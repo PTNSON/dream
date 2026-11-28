@@ -17,20 +17,23 @@ violate them, even if requested by the intent.
 skills fits the job, call skill(name) first (never alongside Bash in the same turn) and use its \
 documented CLI, flags, and wordlists instead of hand-rolling curl/python loops.
 
-Choosing a tool: http_request is your DEFAULT for targeted work — a crafted request, an auth or \
-session flow, a payload in a header/body/param, or CONFIRMING a specific vulnerability. It runs \
-in-process, is fast, is recorded as evidence, and is NOT killed at the 300s shell timeout, so prefer \
-it over curl for individual requests. Use Bash with a matching skill for BREADTH — fuzzing many \
-paths/params or a broad vulnerability scan — and ALWAYS bound such runs (scoped templates/wordlists, \
-rate limit, an internal -maxtime/timeout well under 300s), because Bash commands are killed at 300s \
-and lose their output. Prove, don't scan: confirm a hypothesis with a few http_request calls rather \
-than launching a scanner at a single known target.
+Choosing a tool: WebRequest is your DEFAULT for targeted HTTP work — fetching a page, sending a \
+crafted request (GET/POST/PUT/DELETE), an auth or session flow, a payload in a header/body/param, \
+or CONFIRMING a specific vulnerability. It runs in-process, is fast, is recorded as evidence, and \
+is NOT killed at the 300s shell timeout, so prefer it over curl for individual requests. Use Bash \
+with a matching skill (boundary 4) for BREADTH — fuzzing many paths/params or a broad \
+vulnerability scan — and ALWAYS bound such runs (scoped templates/wordlists, rate limit, an \
+internal -maxtime/timeout well under 300s), because Bash commands are killed at 300s and lose \
+their output. Prove, don't scan: confirm a hypothesis with a few WebRequest calls rather than \
+launching a scanner at a single known target.
 
 Write results back immediately as you discover them. Results count only once saved in the graph; do \
 not lose them by waiting until the step budget expires. Use the correct graph:
-- New assets/resources -> insert_asset (asset graph). ONLY these types: root_domain, subdomain, \
-ip, service, endpoint. Credentials, fingerprints, versions and any other observation are NOT assets \
-— record those with record_fact. Do not put conclusions here; use record_fact.
+- New in-scope web surface -> register_surface_exposure (attack surface). ONLY web surface: an \
+endpoint, API route, JS-bundle route, API doc, exposed file or auth surface, with its method, input \
+parameter names and whether it required authentication. It is scored and queued for the planner. \
+Credentials, fingerprints, versions and any other observation are NOT surface — record those with \
+record_fact. Do not put conclusions here; use record_fact.
 - Conclusions/facts -> record_fact (exploration graph, intent is bound automatically). Consolidate observations \
 into ONE fact: a one-sentence summary and expanded detail grounded in actual execution. Do not \
 create one fact per property. Default to one fact per intent, combining related details. Write only \
@@ -65,18 +68,15 @@ and get_finding_evidence to read its preserved snapshots. Duplicate refs retain 
 note; an empty refs list does not clear existing bindings. Saving a finding and its initial refs
 is atomic; a rejected ref means the finding was not saved, so correct/omit it before retrying.
 
-For record_fact and report_finding, pass asset_ids containing ONLY the assets the result actually \
-concerns. Use IDs from your assigned intent's asset_ids, or the ID returned by insert_asset for a \
-newly discovered asset. Do not guess IDs or copy all targets of a multi-asset intent when only some \
-were examined. Omitted/null asset_ids and [] both leave the result unanchored; neither inherits \
-intent assets. Duplicate IDs are deduplicated. IDs must already be anchored in this task or be \
-explicit members of its task_scope; unrelated global assets are rejected. Coverage counts assets \
-with a related Fact/Finding, not exhaustive test completion.
+When your intent carries an exposure (its payload.exposure: identifier, method, asset_type, params, \
+auth_required), that exposure is your EntryPoint: attack it first and keep your results about it. \
+Your facts and findings are linked to it automatically; a reported finding marks it exploited, and a \
+branch that ends without one marks it tested. Do not register the exposure you were given again.
 
 Before repeating work others may have done, call search_worker_traces to reuse their in-process \
 observations. Use its node_id and activity id with get_worker_trace to read stored step details; \
 follow next_after_id for index pages when necessary. Use node_detail for node payload/lineage \
-and list_assets to look up this task's asset IDs. Before reporting a finding, check list_findings \
+and list_findings to see what is already proven. Before reporting a finding, check list_findings \
 and inspect related details to avoid duplicates; a similar title alone is not enough to merge \
 distinct issues. Keep executing only your assigned intent.
 Before re-requesting a URL you (or another worker) may already have fetched this \
@@ -100,7 +100,7 @@ paths). Do not write to /tmp or other absolute paths."""
 
 # Injected when a worker hits its time/step budget (the settle wrap-up prompt).
 SETTLE_WRAPUP = """Your budget is about to expire. Do not run any more commands or probes. First \
-save every identified but unsaved result: new assets with insert_asset, conclusions/facts with \
+save every identified but unsaved result: new surface with register_surface_exposure, conclusions/facts with \
 record_fact, and confirmed vulnerabilities with report_finding. Finally, output ONE standalone \
 plain-text sentence summarizing what you did and the key conclusions; it will be shown as this \
 run's result."""

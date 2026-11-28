@@ -1,0 +1,29 @@
+# Full API & Tech Recon — deeper manual scan: more bundles, more well-known paths, and a GET of
+# every JS-discovered route to learn whether it answers and whether it needs authentication.
+name: Full API & Tech Recon
+description: Deep JS mining, extended exposed-file/API-doc probes, and status/auth probing of every discovered route.
+max_requests: 400
+js_bundles:
+  enabled: true
+  max_files: 40
+probe_discovered: true
+probes:
+  - {path: /robots.txt, asset_type: exposed_file}
+  - {path: /.well-known/security.txt, asset_type: exposed_file}
+  - {path: /sitemap.xml, asset_type: exposed_file}
+  - {path: /ftp, asset_type: exposed_file}
+  - {path: /encryptionkeys, asset_type: exposed_file}
+  - {path: /backup, asset_type: exposed_file}
+  - {path: /.env, asset_type: exposed_file}
+  - {path: /.git/HEAD, asset_type: exposed_file}
+  - {path: /.DS_Store, asset_type: exposed_file}
+  - {path: /server-status, asset_type: exposed_file}
+  - {path: /metrics, asset_type: api_doc}
+  - {path: /api-docs, asset_type: api_doc}
+  - {path: /swagger.json, asset_type: api_doc}
+  - {path: /openapi.json, asset_type: api_doc}
+  - {path: /v2/api-docs, asset_type: api_doc}
+  - {path: /actuator, asset_type: api_doc}
+  - {path: /graphql, asset_type: api_route}
+  - {path: /rest/admin/application-version, asset_type: api_route}
+  - {path: /rest/admin/application-configuration, asset_type: api_route}

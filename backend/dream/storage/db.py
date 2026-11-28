@@ -9,7 +9,6 @@ import pathlib
 
 import asyncpg
 
-from .migrations import migrate_asset_keys
 
 # dream/dream/storage/db.py -> project root is three parents up (holds schema.sql).
 _SCHEMA = (pathlib.Path(__file__).resolve().parents[2] / "schema.sql").read_text(encoding="utf-8")
@@ -30,7 +29,6 @@ async def create_pool(dsn: str) -> asyncpg.Pool:
     try:
         async with pool.acquire() as con:
             await con.execute(_SCHEMA)  # idempotent
-            await migrate_asset_keys(con)
         from ..registry import Registry
         from ..agent_runtime import seed_catalog
         await Registry(pool).seed()

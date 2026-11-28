@@ -13,8 +13,10 @@ import test_registry as fixture
 class FindingsReadTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         await fixture.RegistryPostgresTests.asyncSetUp(self)
-        self.iid = await self.store.add_intent('Review saved application settings')
-        self.asset = await self.store.insert_asset('endpoint', {'url': 'https://example.test/item'}, self.iid)
+        await self.store.add_task_scope('url', 'https://example.test')
+        target = (await self.store.campaign_target())['id']
+        self.exposure = (await self.store.add_exposure(target, 'https://example.test/item', asset_type='endpoint'))['id']
+        self.iid = await self.store.add_intent('Review saved application settings', exposure_id=self.exposure)
         from api.main import app
         app.state.pool = self.pool
         self.enterContext(patch.dict(os.environ, {'DREAM_API_TOKEN': 'findings-test'}))
@@ -22,12 +24,11 @@ class FindingsReadTests(unittest.IsolatedAsyncioTestCase):
             transport=httpx.ASGITransport(app=app), base_url='http://fixture',
         ))
 
-    async def test_authenticated_filters_groups_asset_subtree_and_detail(self):
+    async def test_authenticated_filters_groups_exposure_and_detail(self):
         self.assertEqual((await self.client.get('/api/findings')).status_code, 401)
         self.client.headers['Authorization'] = 'Bearer findings-test'
         primary = await self.store.report_finding(
             self.iid, 'Saved observation 100%', 'Review the configuration.', ' HIGH ',
-            asset_ids=[self.asset],
         )
         other = await Store.create_task(self.pool, 'Separate workstream')
         secondary = await other.report_finding(None, 'Second observation', severity='info')
@@ -53,16 +54,14 @@ class FindingsReadTests(unittest.IsolatedAsyncioTestCase):
         groups = (await self.client.get('/api/findings/groups', params={'state':'dismissed'})).json()
         self.assertEqual([row['id'] for row in groups['items']], [str(other.exp_id)])
 
-        tree = (await self.client.get('/api/findings/asset-tree')).json()
-        self.assertEqual(tree['unlinked'], 1)
-        root = next(node for node in tree['items'] if node['parent_id'] is None)
-        filtered = (await self.client.get('/api/findings', params={'asset_id':root['id']})).json()
+        filtered = (await self.client.get('/api/findings', params={'exposure_id': self.exposure})).json()
         self.assertEqual([row['id'] for row in filtered['items']], [str(primary)])
+        self.assertEqual(filtered['items'][0]['exposure']['identifier'], 'https://example.test/item')
         exported = (await self.client.get('/api/findings/export', params={'unlinked':True})).json()
         self.assertEqual([row['id'] for row in exported['items']], [str(secondary)])
 
         detail = (await self.client.get('/api/findings/' + str(primary))).json()
         self.assertEqual(detail['from_intent'], str(self.iid))
-        self.assertEqual(detail['assets'][0]['id'], str(self.asset))
+        self.assertEqual((detail['exposure']['id'], detail['exposure']['test_status']), (str(self.exposure), 'exploited'))
         self.assertEqual((await self.client.get('/api/findings/' + str(self.iid))).status_code, 404)
         self.assertEqual((await self.client.get('/api/findings/' + str(hidden))).status_code, 404)

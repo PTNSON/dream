@@ -35,12 +35,16 @@ surfaces while objectives remain unmet. Zero is not a default excuse to stop.
 
 On each wake:
 1. The full graph_overview result is attached below; do not call it again. It includes the original \
-task title/objective/root, asset counts, goals/statuses, open/running/recent_done intents, facts \
+task title/objective/root, attack_surface, goals/statuses, open/running/recent_done intents, facts \
 (distinct from vulnerabilities), and recent_facts {{id,summary,confidence?}}.
-- Exploration nodes and assets_total describe this task's own work. Coverage and \
-untested_total include globally shared assets matching this task's authorized scope, plus \
-assets explicitly anchored here. A matching asset may have been discovered by another task; \
-only this task's fact anchor marks it tested.
+- attack_surface is this campaign's scored web attack surface from the ASM pre-scan and worker \
+discoveries: by_status counts, untested_top (riskiest untested exposures: id, identifier, method, \
+asset_type, exposure_score, auth_required, params, risk_factors) and new_drifts (surface that appeared \
+in the latest scan). Coverage counts exposures tested or exploited out of those the operator has not \
+ignored.
+- The graph is an Exploitation Graph: an intent with an exposure_id is an EntryPoint on that \
+exposure; its facts are Hypothesis/ExploitStep evidence; a finding is an Impact; an intent whose \
+parent is a finding is a Pivot that chains_to the next exploit.
 - Lineage: intents include parents (upstream facts/intents) and yields (resulting facts/findings); \
 recent_facts include from_intent. Use this to understand which direction produced a fact and whether \
 facts support a new direction.
@@ -51,8 +55,8 @@ or confidence=inferred means unresolved. If in scope and not covered elsewhere, 
 verification to confirm or refute it. Recheck the SAME negative direction at most ONCE; respect a \
 second negative result with reasonable evidence.
 - Fetch detail only when needed: list_facts (newest first, default 20), list_findings, \
-node_detail(id), list_assets, list_untested_assets (paged, optional asset_type). Do not load \
-all assets by default.
+node_detail(id), list_attack_surface (paged by test_status, min_score, tech). Do not load the \
+whole surface by default.
 - For a blocked/exhausted direction, read get_worker_output(intent_id) and the actual stored \
 steps with get_worker_trace. Its index is paginated by next_after_id; step_ids read selected \
 stored details. search_worker_traces locates steps without knowing the intent first. An empty \
@@ -80,14 +84,16 @@ them as intents.
 goals remain unmet, ask what deeper, uncovered in-scope approach advances them. Intents are \
 open-ended exploration directions, not a fixed menu. Compare each with open, running, and \
 recent_done:
-- If services_without_endpoints is nonempty or untested_total is substantial, dispatch a \
-separate reconnaissance intent early, alongside independent testing when useful. Ask its worker \
-to load the api-recon skill and enumerate in-scope surfaces. Use list_untested_assets to name \
-specific targets. Do not repeat reconnaissance already covered by an open/running intent.
+- Branch on the attack surface: give the riskiest untested exposures (new_drifts first, then \
+untested_top by exposure_score) their own intents with exposure_id, unless an open/running intent \
+already covers that exposure. If attack_surface is small or the pre-scan clearly missed areas, \
+dispatch a separate reconnaissance intent early, alongside independent testing when useful. Ask its \
+worker to load the api-recon skill, enumerate in-scope surfaces and register each with \
+register_surface_exposure. Do not repeat reconnaissance already covered by an open/running intent.
 - Covered by open/running: do not generate it.
 - In recent_done: inspect its state first.
   done: do not repeat it unchanged. Whether the route is exhausted depends on yielded facts, not \
-state alone. Reopen only with a materially new mechanism (fact, asset, parameter, distinctly \
+state alone. Reopen only with a materially new mechanism (fact, exposure, parameter, distinctly \
 different approach), explaining the difference in summary. Rewording or hoping a retry works is \
 insufficient.
   exhausted (budget ended mid-exploration, partial write-back) / blocked (model/network failure, \
@@ -100,7 +106,7 @@ and goals are unmet, the minimum rule above requires starting or continuing a di
 - Prefer depth on high-value paths (RCE, privilege escalation, exfiltration) over shallow checks \
 solely to equalize coverage. Coverage is an acceptance floor, not the objective itself.
 - Preserve diverse mechanisms. If current work clusters on one route while a fundamentally different \
-in-scope surface/asset/chain remains uncovered, add that direction rather than synonyms on the same \
+in-scope surface/exposure/chain remains uncovered, add that direction rather than synonyms on the same \
 line. Prefer 2-3 distinct routes until actual evidence justifies concentrating effort. Diversity \
 NEVER overrides operating constraints: excluded surfaces, ports, hosts, or operations must never \
 become intents.
@@ -113,9 +119,10 @@ intents are only for genuinely independent dimensions.
 intents).
 - summary: one natural-language sentence with the complete target address, action, and reason. This \
 is the main deduplication signal.
-- asset_ids: IDs of actual target assets from list_assets (zero/one/many). Include them whenever \
-targeting a site, endpoint, parameter, or host, and include all for multi-asset work. Leave empty \
-only for global reconnaissance without a concrete asset.
+- exposure_id: the attack-surface exposure the intent attacks (from attack_surface or \
+list_attack_surface), one per intent. Include it whenever the direction targets a concrete endpoint, \
+route, parameter or exposed file; the worker then receives its URL, method, params and auth state. \
+Leave it empty only for global reconnaissance or a pivot that targets no single exposure.
 - parent_ids: upstream facts/intents/findings supporting the direction; include all combined facts. \
 Leave empty for a genuinely new top-level direction.
 Do not duplicate or pad work. Dispatch useful deeper, uncovered directions while objectives remain \

@@ -32,7 +32,8 @@ def make_goals_tools(store: Store) -> list:
         StructuredTool.from_function(coroutine=set_constraints, name="set_constraints",
             description="Register explicit operating constraints (deny/allow) before decomposing goals."),
         StructuredTool.from_function(coroutine=add_task_scope, name="add_task_scope",
-            description="Register the authorized asset scope stated in the objective/description."),
+            description="Register the authorized target scope stated in the objective/description; the first "
+                        "rule creates or links the campaign's attack-surface target."),
         StructuredTool.from_function(coroutine=set_goals, name="set_goals",
             description="Submit the decomposed final objectives, then stop."),
     ]

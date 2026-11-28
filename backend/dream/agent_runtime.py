@@ -28,7 +28,7 @@ from .mcp_runtime import DeferredGate
 # no DB row passes through untouched) and toolcatalog.go (DefaultTools excluded from the seed).
 BASE_TOOL_NAMES = frozenset({
     'Bash', 'sleep',                                   # make_shell_tools
-    'WebFetch', 'http_request', 'web_search',          # make_web_tools (http_request restored for throughput)
+    'WebRequest', 'web_search',                        # make_web_tools (WebRequest unifies GET + arbitrary HTTP)
     'Read', 'Write', 'Edit', 'LS',                     # make_fs_tools
     'Glob', 'Grep',                                    # make_fs_tools (full)
 })

@@ -71,9 +71,9 @@ share the same runner. See [Task manager](docs/TASK_MANAGER.md) for requests, re
 behavior and limitations. [Pause/Resume/Stop](docs/TASK_CONTROL.md) are now available,
 with durable commands that also reach managed processes surviving an API restart.
 
-Authenticated [graph read APIs](docs/GRAPH_READ_API.md) now expose the global Asset Graph,
-task Asset/Coverage Graph and task Exploration Graph, with independent node/edge cursors,
-node/asset details, neighbors/references, direct task links and agent history for the future UI.
+Authenticated [graph read APIs](docs/GRAPH_READ_API.md) expose each campaign's Exploitation
+Graph with independent node/edge cursors, node details and agent history. The attack surface has
+its own API and UI: see [Web ASM](docs/WEB_ASM.md).
 
 Export full agent/tool history with `--logs <task> --format jsonl --out <file>`;
 filter by `--intent` or `--session`. JSONL preserves full recorded payloads and tool
@@ -98,7 +98,7 @@ The core components:
 
 - **LangGraph `create_react_agent`** — one agent's reason→tool loop.
 - **`dream/engine.py`** — an **asyncio** orchestrator (planner loop + worker pool).
-- **exploration graph + asset graph** in Postgres — `dream/store.py` + `schema.sql`.
+- **exploitation graph + attack surface (ASM)** in Postgres — `dream/storage/` + `schema.sql`.
 - **LangGraph checkpointer** (`thread_id=intent-<id>`) — the transcript store (resume per intent).
 - **planner / worker / goals agents** — `dream/agents.py` (three `create_react_agent`).
 - **graph-writeback tools** (`add_intent`, `record_fact`, …) — `dream/tools.py`.
@@ -114,24 +114,22 @@ Five load-bearing details:
 The planner/worker/goals **system prompts are deliberately kept full, not shortened**, since the
 strict role separation they encode is the main source of the system's quality.
 
-### Asset graph
+### Web Attack Surface (ASM)
 
-The asset graph is more than a flat table: code computes the **dedup key** and the
-**parent-child hierarchy** (root_domain → subdomain → service → endpoint; ip → service).
-`graph_overview` reports `coverage {in_scope, tested, pct}`. The denominator is the
-distinct assets anchored by this task's intent/fact/finding nodes whose host matches
-`task_scope` (including subdomains). `tested` counts those with at least one direct
-Fact/Finding anchor; this is a result-association ratio, not completeness of testing.
-Workers pass only relevant `asset_ids` to `record_fact` / `report_finding`, using IDs
-from the intent or `insert_asset`. Omitted/null IDs and `[]` both create no anchors;
-there is no implicit inheritance. Duplicate IDs are collapsed; nonexistent IDs or
-assets outside the task's anchors and explicit `task_scope` membership are rejected.
+Each campaign is linked to an **ASM target** (a web app origin) whose `scope_rules` are the
+authorization boundary every HTTP path enforces. Before the planner starts, a scope-checked
+**pre-scan** maps the target's surface into scored **exposures** (endpoints, API/JS routes, API
+docs, exposed files, auth surface; 0–100 score with itemized risk factors) and records drift
+against the previous scan. The planner opens exploit branches on the riskiest untested
+exposures (`add_intent(..., exposure_id)`); claims, findings and branch outcomes move each
+exposure through `queued → testing → tested / exploited`, and workers add newly found surface
+with `register_surface_exposure`. `graph_overview` reports `coverage {in_scope, tested, pct}`
+over the campaign's exposures. Details: [Web ASM](docs/WEB_ASM.md).
 
 On startup, the idempotent `schema.sql` also repairs legacy `derived_from` edges
 from Intent → Fact to Fact → Intent when both nodes belong to the edge's task.
 Existing correct edges are retained; ambiguous kinds and cross-task edges are left
-untouched. This does not backfill old Fact/Finding asset anchors, which cannot be
-reliably inferred from a multi-asset intent.
+untouched.
 
 ## Layout
 
@@ -147,17 +145,17 @@ dream/                        project root
   backend/                    the Python backend
     Dockerfile                bundled toolchain image
     requirements.txt
-    schema.sql                two graphs (exploration + asset) — idempotent, re-run on start
+    schema.sql                exploitation graph + ASM tables — idempotent, re-run on start
     skills/                   on-disk skills (api-recon)
     dream/                    the Python package
       config.py             env-driven config
     llm.py                chat-model factory (init_chat_model)
     main.py               CLI: create task → decompose goals → run engine
-    storage/              the two-graph store, one concern per file
+    storage/              the store, one concern per file
       db.py               asyncpg pool + schema bootstrap
-      base.py             connection scope, task lifecycle, edge/anchor helpers
+      base.py             connection scope, task lifecycle, edge helper
       exploration.py      exploration graph: goals/intents/facts, frontier, claim, overview+coverage
-      assets.py           asset graph: dedup-keyed upsert, code-computed hierarchy, scope
+      asm.py              ASM targets/scope, exposures, snapshots, drifts, campaign coverage
       constraints.py      operating constraints + prompt block
       evidence.py         traced request/response records
       retest.py           finding re-verification
@@ -209,11 +207,13 @@ completion; timeout/errors remain inconclusive. Reproduced findings become confi
 again. These checks establish evidence provenance and prerequisites, not semantic
 proof that the model's conclusion is correct.
 
-[Scope and asset contracts](docs/SCOPE_ASSET_CONTRACTS.md) define exact URL origins,
-explicit host/port and literal-IP CIDRs. Empty scope blocks HTTP; redirects are checked
-before each send. HTTP tools, the recording proxy and coverage share this policy.
-Asset URL keys preserve path/query case; startup migration preserves historical IDs
-and anchors. Shell commands that bypass the proxy still require external isolation.
+Scope rules define exact URL origins, explicit host/port and literal-IP CIDRs and live on
+the campaign's ASM target ([Web ASM](docs/WEB_ASM.md); the older
+[scope contracts](docs/SCOPE_ASSET_CONTRACTS.md) describe the retired asset graph). Empty or
+revoked scope blocks HTTP; redirects are checked before each send. HTTP tools, the recording
+proxy, the browser and the ASM scanner share this policy.
+Exposure identifiers preserve path case. Shell commands that bypass the proxy still require
+external isolation.
 
 The planner→intent→queue→claim→writeback→wake loop, including:
 
@@ -237,7 +237,7 @@ The planner→intent→queue→claim→writeback→wake loop, including:
 | Prompt registry             | `registry.py` + `agent_runtime.py` | Full code defaults seed versioned DB prompts; runtime overrides, revision checks and reset; Worker mandate remains pinned |
 | Retester                    | `agents/retester.py`, `tools/retest.py`; `main.py --retest <id> --task <exp>`                                     | re-verifies a finding → reproducible / fixed / cannot_confirm                                                                                                                |
 | Side-questions              | `tools/graph.py` `ask_side_question`                                                                              | answers a sub-question in a separate one-shot context                                                                                                                        |
-| Report / export             | `storage/report.py` + `report.py`; auto-written after a run; `main.py --report <exp> --format md\|json [--out f]` | goals, findings (evidence + retests + lineage), facts, assets (hierarchy), coverage                                                                                          |
+| Report / export             | `storage/report.py` + `report.py`; auto-written after a run; `main.py --report <exp> --format md\|json [--out f]` | goals, findings (evidence + retests + lineage + exposure), facts, attack surface, coverage                                                                                          |
 
 ## Finding reports (Reporter)
 
@@ -249,7 +249,7 @@ version are rejected. Historical reports with unknown versions are marked unvers
 Tasks with all goals met stop active workers without waiting for queued intents;
 pending report writers still finish within their existing time limit. Coverage is
 unchanged. See [goal/report completion](docs/GOAL_REPORT_COMPLETION.md).
-Its six tools read finding details, source-intent lineage, affected assets, worker
+Its six tools read finding details, source-intent lineage, the finding's exposure, worker
 steps (including recorded output), and captured traffic, then save `payload.report`.
 It has no shell, filesystem, web-request, scanning, or domain tools. The report covers
 overview, impact, affected scope, reproduction, evidence, PoC, root cause and remediation.

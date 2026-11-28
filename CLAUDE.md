@@ -4,153 +4,124 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-**Dream** is a Python/LangGraph planner/worker multi-agent engine for _authorized_ security
-testing, driven by two persistent graphs in Postgres.
+**Dream** is an AI-agent penetration-testing system for *authorized* web-application targets
+(lab target: OWASP Juice Shop). Python/LangGraph planner–worker engine + FastAPI + PostgreSQL
+backend (`backend/`), Next.js dashboard (`frontend/`). A campaign (API/UI name for a "task" /
+`exploration`) maps its target's **web attack surface (Web ASM)**, then agents exploit the
+riskiest exposures on an **Exploitation Graph**. Current design: `SPEC.md`, `docs/WEB_ASM.md`;
+refactor history: `tasks/plan.md`, `tasks/todo.md`.
 
-> This is a security-testing framework. The code assumes it is only ever pointed at targets
-> the operator owns or is explicitly authorized to test. Scope is enforced at the tool layer
-> (`http_request` refuses out-of-scope hosts), not just in prompts.
+> Targets must be ones the operator is authorized to test. Scope is enforced in code at the HTTP
+> tool layer, not just in prompts — never weaken it (see "Scope" below).
 
 ## Commands
 
-The backend lives in `backend/`; run everything from there (or via Docker from the repo root).
-
 ```bash
-# Docker lab (recommended — bundles toolchain + an OWASP Juice Shop target)
-docker compose up -d db juice          # Postgres + lab target
-docker compose build dream
-docker compose run --rm dream python -m dream.main --goal "<objective>" --desc "<scope/notes>"
+# Full stack (db + api :8000 + web :8386), from this directory
+docker compose up -d --wait
+docker compose logs --tail=100 api web
 
-# Local (no Docker)
-cd backend && python -m venv .venv && . .venv/bin/activate   # .venv\Scripts\activate on Windows
-pip install -r requirements.txt
-python -m dream.main --goal "<objective>" --desc "<scope>"   # needs Postgres + an API key in .env
+# One CLI task run (compose profile "cli"; needs a model + provider key in .env)
+docker compose run --rm dream python -m dream.main --goal "<objective>" --desc "<target URL + scope>"
+#   also: --resume <task>, --retest <finding_id> --task <task>, --report <task> --format md|json [--out f]
 ```
 
-CLI entrypoint is `python -m dream.main`:
+Docker runs inside WSL on the dev machine (`wsl docker ...`). This directory's compose project
+name defaults to `dream`, which collides with sibling checkouts' running stacks — use
+`-p <unique-name>` for any throwaway stack.
 
-- Run a task: `--goal` (required) `--desc` `--workers N`
-- Re-verify a finding: `--retest <finding_id> --task <exploration_id>`
-- Export a report: `--report <exploration_id> --format md|json [--out file]`
+**Backend tests** — `unittest`, run from `backend/`. DB tests are skipped silently unless
+`DREAM_TEST_PG_DSN` points at a dedicated Postgres (each test creates/drops its own schema).
+Tests import each other by bare module name, so `tests/` must be on `PYTHONPATH`:
 
-There is **no test suite** and no lint config. `--retest` is the closest thing to a
-verification harness (it re-runs a finding → reproducible / fixed / cannot_confirm).
+```bash
+cd backend
+DREAM_TEST_PG_DSN=postgresql://u:p@host:5432/db DREAM_MODEL=invalid:no-provider DREAM_PROXY=0 \
+  PYTHONPATH=tests python -m unittest discover -s tests -v                 # full suite (~17 min)
+PYTHONPATH=tests python -m unittest -v test_asm_scope                      # one module
+PYTHONPATH=tests python -m unittest test_asm.AsmStoreTests.test_status_rules_protect_findings_and_operator_ignore
+```
 
-Config is entirely env-driven — see `.env.example` and `backend/dream/config.py` (`CONFIG`).
-Key switches: `DREAM_MODEL` (+ `DREAM_MODEL_FALLBACKS`), `DREAM_WORKERS`, `DREAM_CMD_ENABLED`/
-`DREAM_CMD_MODE` (the shell guard), `DREAM_CHECKPOINTER=postgres`, `DREAM_PROXY`, `DREAM_WEBSEARCH`.
+The image `dream-backend:local` has all Python deps; mounting `backend/` over `/app` runs the
+working tree without rebuilding. The compose `verify-db` keeps data on a 256 MB tmpfs — too small
+for the full suite (Postgres crashes mid-run); use a normal-disk Postgres. ~15 tests fail in any
+environment without the (absent) `runfrontend.sh` launcher, a browser stack, or under load
+(launcher, browser-runtime, deadline/retest timing) — compare failures against a baseline run
+rather than expecting a clean pass.
+
+**Frontend** — no lint/test script. The gate is the production build, which type-checks
+everything under `tsconfig` `include` (including `frontend/tests/*.ts`):
+
+```bash
+cd frontend && npm ci && npm run build      # dev: npm run dev (port 8386)
+```
+
+`frontend/tests/*.test.ts` use `node:test` but do **not** execute as-is (extensionless `.ts`
+imports, no TS loader installed); treat them as type-checked specs. The checkout path contains
+`#`, which webpack mishandles — build in a container (copy the tree, `npm ci && npm run build`
+on `node:22-bookworm-slim`, the image `frontend/Dockerfile` uses) if a local build misbehaves.
+
+README references `run.md`, `runfrontend.sh`/`.bat` and `.env.example`; they are not present in
+this checkout.
 
 ## Architecture
 
-The system is **two layers that must not be confused**:
+**Two layers that must not be confused.** `dream/engine/engine.py` is a plain asyncio
+orchestrator, not a LangGraph graph: one planner loop (wakes on graph changes or a heartbeat,
+debounced) plus N worker loops that atomically claim one open intent each
+(`UPDATE … FOR UPDATE SKIP LOCKED` in `storage/exploration.py::claim_next`), a deadline
+coordinator, and a stop condition (last goal proven or frontier empty). The agents in
+`dream/agents/` (goals, planner, worker, reporter, retester, mainagent, coldcompactor) are each a
+LangGraph react agent. Run flow (`main.py::execute_task`): goals agent decomposes the objective
+and registers scope → **ASM pre-scan** → engine.
 
-1. **The engine** (`dream/engine/engine.py`) is a plain **asyncio orchestrator**, _not_ a
-   LangGraph graph:
-   - One **planner loop** wakes on a graph-change edge _or_ a heartbeat, debounces a burst
-     (`DREAM_DEBOUNCE`, 0.8s) into a single round, and runs the planner agent fresh each round.
-   - N **worker loops** each atomically claim one open intent (`UPDATE … FOR UPDATE SKIP
-LOCKED` — one worker per intent) and run the worker agent.
-   - Worker write-backs re-wake the planner → the event-driven exploration loop.
-   - A **deadline coordinator** stops dispatch and forces a settlement round when the task
-     budget expires; per-intent timeouts force a settlement turn so found facts are saved.
-   - **Stop condition**: planner proves the last goal, or the frontier empties with goals met.
+**Storage.** `schema.sql` is idempotent and re-run on every start ("restart = migrate"): all DDL
+must be `IF NOT EXISTS` / guarded `DO $$` blocks, and constraint changes need an explicit
+drop/re-add for existing DBs (e.g. `ck_edge_rel`, which lists the allowed edge relations). `Store`
+(`storage/__init__.py`) is a facade of per-concern mixins, scoped to one campaign (`exp_id`); add a
+concern as a new mixin. Method-resolution order matters when two mixins define the same name.
 
-2. **The agents** (`dream/agents/`) are each a LangGraph `create_react_agent` — one
-   reason→tool loop. planner / worker / goals / retester. Their system prompts live in
-   `dream/prompts/`; the strict role separation they encode is load-bearing — do not casually
-   shorten them. Prompts are also stored DB-editable
-   in `agent_prompts` (seeded from the code constants) and tunable at runtime via `set_prompt`.
+**Exploitation Graph** (`exploration_nodes` / `exploration_edges`): node kinds stay
+`begin/goal/intent/fact/finding/hint/digest`; the EntryPoint → Hypothesis/ExploitStep → Pivot →
+Impact vocabulary exists only in prompts and the UI. An intent with `exposure_id` is an
+EntryPoint; an intent whose parent is a finding also gets a `chains_to` edge. Settled nodes fold
+into `digest` nodes (`storage/coldgraph.py`) to keep planner context small.
 
-### The two graphs (Postgres)
+**Web ASM** (`dream/asm/`, `storage/asm.py`, `api/asm.py`; contract in `docs/WEB_ASM.md`):
+`asm_targets` (origin + `scope_rules`), `asm_snapshots`, `asm_exposures` (scored surface; unique
+`NULLS NOT DISTINCT (target_id, exploration_id, identifier, method)`), `asm_drifts`. All exposure
+writes go through `AsmMixin.add_exposure`, which normalizes the identifier and re-scores
+(`asm/scoring.py`) and merges re-observations. Exposure status moves with the loop:
+`add_intent(exposure_id)` → queued, claim → testing, `report_finding` → exploited (same
+transaction), intent done/exhausted → tested, blocked/stopped → untested; progress states never
+overwrite `exploited` or operator `ignored`. The planner sees `graph_overview()["attack_surface"]`
+each round; workers add surface with `register_surface_exposure`.
 
-`schema.sql` is idempotent ("restart = migrate"). The `Store` class (`dream/storage/__init__.py`)
-is a **facade assembled from per-concern mixins** — add a storage concern by writing a mixin
-file and adding it to the `Store` bases. One `Store` instance is scoped to one exploration (task).
+**Scope** (`dream/scope.py`, `storage/asm.py`): `Store.scope_policy()` is the single source for
+every HTTP path — the `WebRequest` tool (`tools/web.py::_scoped_do`, re-checked on every redirect
+hop + Host-header match), the mitmproxy recording proxy (`proxy.py`), the browser runtime, and the
+ASM scanner (which reuses the `skills/api-recon` parsers but never runs their raw-`urllib`
+scripts). Rules come from the campaign's target; no target or a revoked target (`[]`) refuses
+everything. An agent may only extend a target no other campaign uses. Any change here must keep
+`backend/tests/test_asm_scope.py` passing.
 
-- **Exploration graph** (`storage/exploration.py`) — intents/facts; "how far it's been explored".
-  The shared multi-round todolist (`planner_todos`) walks dependent chains step by step.
-- **Asset graph** (`storage/assets.py`, `company.py`) — a real hierarchy (root_domain →
-  subdomain → service → endpoint; ip → service), with code-computed dedup keys and company
-  ownership via `company_scope`. `graph_overview` reports coverage {in_scope, tested, pct}.
-- **Cold-graph digest** (`storage/coldgraph.py`) — settled nodes go cold and fold into a
-  `digest` node so planner context stays small as the graph grows.
+**Shell guard** (`dream/guard.py`): `run_command` passes a denylist then a mode (`approve` default,
+`deny`, `allow` for isolated labs). It is a gate, not a sandbox.
 
-### Agent tooling
+**Prompts** (`dream/prompts/`) are load-bearing — the strict planner/worker/goals separation is the
+main quality lever; edit surgically, never shorten. They are seeded into a DB prompt registry
+(`registry.py`) and the planner body goes through `.format(goal=...)`, so literal braces must be
+`{{ }}`. New code tools are auto-bound to their agent role; tools allowed after a run's budget
+expires are listed in `execution.py::_SAVE_TOOLS`.
 
-Tools live in `dream/tools/` and are wired per-run to a confined working directory
-(`DREAM_WORKDIR`/`dream-work/exp<id>`). Graph-writeback tools (`tools/graph.py`, `goals.py`)
-are how agents mutate the two graphs. Generic capability tools: `fs.py` (read/write/edit/list
+**API ↔ UI.** Every `/api/*` router requires `Authorization: Bearer $DREAM_API_TOKEN` (503 if
+unset). The Next.js server proxies browser calls through **allowlists** —
+`frontend/src/lib/server/system-proxy.ts` (paths per method + forwarded query keys) and
+`frontend/src/lib/server/task-proxy.ts`; a new backend route or query parameter is unreachable from
+the UI until added there. Backend reads return bigint IDs as strings; proxy responses are always
+parsed as JSON (don't return 204 from routes the UI calls). UI names: Campaigns (`/tasks`),
+Attack Surface (`/asm`), HTTP Evidence (`/traffic`), RoE Policy (`/guard`).
 
-- glob/grep for planner only), `shell.py` (`run_command`), `web.py` (`http_request`,
-  `web_fetch`, optional `web_search`), `tools/domain/` (example domain tools).
-
-* **`run_command` is gated by the Guard** (`dream/guard.py`): a hard denylist plus a mode —
-  `approve` (operator OKs each command, default), `deny`, or `allow` (isolated labs only).
-  Enabled by default (`DREAM_CMD_ENABLED=1`); the Guard is the safety gate.
-* **Skills** (`skillkit.py`, `tools/skill.py`) are on-disk bundles (`skills/<name>/SKILL.md`
-  - `scripts/`) surfaced via the `skill` meta-tool; per-agent visibility in `skill_visibility`.
-    `api-recon` is seeded visible to the worker.
-* **Recording proxy** (`proxy.py`, mitmproxy) captures all tool traffic as evidence when
-  `DREAM_PROXY=1`; it falls back to tool-layer evidence (`storage/evidence.py`) if it can't start.
-* Large tool output **spills** to a file + pointer rather than truncating (`tools/_spill.py`).
-
-### LLM layer
-
-`dream/llm.py` builds the chat model via `init_chat_model` with `.with_retry()` +
-`.with_fallbacks()` over `DREAM_MODEL_FALLBACKS`. OpenAI-compatible gateways (e.g. DeepSeek)
-work via `DREAM_LLM_BASE_URL`/`DREAM_LLM_API_KEY`. Compaction is a pre-model hook
-(`agents/_shared.py`) trimming sent history to `DREAM_COMPACTION_TOKENS` via `llm_input_messages`.
-
-## Coding Guidelines
-
-Behavioral guidelines to reduce common LLM coding mistakes. These bias toward caution over
-speed; use judgment for trivial tasks.
-
-### 1. Think Before Coding
-
-Don't assume. Don't hide confusion. Surface tradeoffs.
-
-- State assumptions explicitly; if uncertain, ask.
-- If multiple interpretations exist, present them — don't pick silently.
-- If a simpler approach exists, say so. Push back when warranted.
-- If something is unclear, stop and ask
-
-### 2. Simplicity First
-
-Minimum code that solves the problem. Nothing speculative.
-
-- No features beyond what was asked, no unrequested abstractions/flexibility.
-- No error handling for impossible scenarios.
-- If the code is noticeably longer than the problem requires, rewrite it simpler.
-
-### 3. Surgical Changes
-
-Touch only what you must. This matters especially here:
-
-- Don't "improve" adjacent code, especially inside `dream/prompts/` — the strict role
-  separation across planner/worker/goals/retester is load-bearing; don't casually shorten it.
-- Don't refactor working storage mixins (`dream/storage/`) or tool-layer scope checks
-  (`web.py`'s `http_request`) without an explicit request — these are safety-critical.
-- Match existing style. Remove only imports/vars your own change made unused.
-- Every changed line should trace directly to the user's request.
-
-### 4. Goal-Driven Execution
-
-Define success criteria, loop until verified. Since there is **no automated test suite**:
-
-- "Add validation" → trace through each invalid-input path in the code and confirm it's
-  rejected; point out any path you're not fully sure about.
-- "Fix the bug" → describe how to reproduce it manually, fix, then re-verify manually.
-- "Refactor X" → confirm, by reading the code, that behavior is unchanged before and after;
-  flag anything you couldn't fully verify this way.
-- Any change touching scope enforcement → manually confirm an out-of-scope host is still
-  refused by `http_request`.
-- For multi-step tasks, state a brief plan:
-  ```
-  1. [Step] → verify: [check]
-  2. [Step] → verify: [check]
-  ```
-
----
-
-**These guidelines are working if:** fewer unnecessary diffs, fewer rewrites from overcomplication, and clarifying questions come before implementation rather than after mistakes.
+Config is env-driven (`dream/config.py`): `DREAM_MODEL`/`DREAM_MODEL_FALLBACKS`,
+`DREAM_LLM_BASE_URL`/`DREAM_LLM_API_KEY` (OpenAI-compatible gateways), `DREAM_WORKERS`,
+`DREAM_CMD_MODE`, `DREAM_PROXY`, `DREAM_EVIDENCE`, `DREAM_PG_DSN`, `DREAM_API_TOKEN`.

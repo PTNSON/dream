@@ -30,6 +30,7 @@ const EDGE_COLORS: Record<string, string> = {
   derived_from: "#8b5cf6",
   yields: "#d97706",
   proves: "#e11d48",
+  chains_to: "#dc2626", // Pivot: a later exploit branch builds on this finding
   contains: "#94a3b8",
   task_context: "#cbd5e1",
 };
@@ -50,9 +51,9 @@ const COL_GAP = 320;
 const ROW_GAP = 88;
 
 const COLUMNS = [
-  { title: "1. Intents (Planner)", subtitle: "Tasks spawned by Planner", kinds: ["intent"] },
-  { title: "2. Shared Facts", subtitle: "Common knowledge base", kinds: ["fact"] },
-  { title: "3. Findings", subtitle: "Confirmed vulnerabilities", kinds: ["finding"] },
+  { title: "1. Exploit branches", subtitle: "EntryPoints on exposures & Pivots (Planner)", kinds: ["intent"] },
+  { title: "2. Evidence", subtitle: "Hypothesis → ExploitStep facts", kinds: ["fact"] },
+  { title: "3. Impact", subtitle: "Confirmed vulnerabilities", kinds: ["finding"] },
   { title: "4. Goals", subtitle: "Objectives & milestones", kinds: ["goal"] },
 ];
 
@@ -166,7 +167,7 @@ const nodeTypes = { shared: memo(SharedRoleNode), colheader: memo(ColumnHeaderNo
 type AnyFlowNode = SharedCard | HeaderCard;
 
 export function ExplorationGraph({ id }: { id: string }) {
-  const resource = useTaskGraph(id, false);
+  const resource = useTaskGraph(id);
   const [selected, setSelected] = useState<GraphNode | null>(null);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [nodes, setNodes, onNodesChange] = useNodesState<AnyFlowNode>([]);
@@ -431,7 +432,6 @@ export function ExplorationGraph({ id }: { id: string }) {
       <Inspector
         id={id}
         node={selected}
-        assets={false}
         onClose={() => setSelected(null)}
         members={selected ? (folded.members.get(selected.id) ?? []) : []}
         onInspect={setSelected}

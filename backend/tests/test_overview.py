@@ -56,7 +56,7 @@ class OverviewTests(unittest.IsolatedAsyncioTestCase):
         result = await OverviewReads(self.pool).snapshot(7)
         self.assertEqual(result['summary']['tasks_total'], 0)
         self.assertEqual(result['summary']['findings_total'], 0)
-        self.assertEqual(result['summary']['assets_total'], 0)
+        self.assertEqual(result['summary']['exposures_total'], 0)
         self.assertEqual(len(result['trend']), 7)
         self.assertTrue(all(day['tasks'] == day['findings'] == 0 for day in result['trend']))
         self.assertEqual(result['recent_tasks'], [])
@@ -72,7 +72,8 @@ class OverviewTests(unittest.IsolatedAsyncioTestCase):
             for task, state, severity in [(big,'confirmed','high'), (big,'confirmed','missing'), (big,'dismissed','critical'), (hidden,'confirmed','critical')]:
                 await con.execute("INSERT INTO exploration_nodes(exploration_id,kind,state,payload) VALUES($1,'finding',$2,$3)",
                     task, state, {'title': severity + ' finding', 'severity': severity})
-            await con.execute("INSERT INTO assets(type,key,payload) VALUES('root_domain','fixture.test','{}')")
+            target = await con.fetchval("INSERT INTO asm_targets(name,base_url) VALUES('fixture','http://fixture.test') RETURNING id")
+            await con.execute("INSERT INTO asm_exposures(target_id,identifier,asset_type,source) VALUES($1,'http://fixture.test/ftp','exposed_file','asm_prescan')", target)
             for task in (running, hidden):
                 session = await con.fetchval("INSERT INTO agent_sessions(exploration_id,agent) VALUES($1,'worker') RETURNING id", task)
                 await con.execute("INSERT INTO agent_events(session_id,kind,run_id) VALUES($1,'tool_start','fixture')", session)
@@ -88,7 +89,8 @@ class OverviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['summary']['critical_findings'], 0)
         self.assertEqual(result['severity']['high'], 1)
         self.assertEqual(result['severity']['unrated'], 1)
-        self.assertEqual(result['summary']['assets_total'], 1)
+        self.assertEqual(result['summary']['exposures_total'], 1)
+        self.assertEqual(result['exposure_types'], [{'type': 'exposed_file', 'count': 1}])
         self.assertEqual(result['summary']['tool_calls'], 1)
         self.assertEqual({task['id'] for task in result['recent_tasks']}, {str(big), str(running)})
         self.assertTrue(all(finding['task_id'] == str(big) for finding in result['recent_findings']))

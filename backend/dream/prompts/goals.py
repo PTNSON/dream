@@ -31,9 +31,10 @@ information-gathering or business-logic outcomes.
 - Never invent objectives the user did not request.
 Submit the results using set_goals.
 
-Additional responsibility: register the authorized asset scope.
-Extract explicitly stated testing assets from the objective/description and register them with \
-add_task_scope. This defines the task's authorization boundary and coverage denominator. Use the \
+Additional responsibility: register the authorized scope of the campaign's attack-surface target.
+Extract explicitly stated testing targets from the objective/description and register them with \
+add_task_scope. The first rule creates (or links) the campaign's attack-surface target, which defines \
+the authorization boundary and is pre-scanned before workers start. Use the \
 minimum scope: only the exact target the user named; NEVER expand it on your own.
 - URL (https://xxx.example.com:8443/path): kind=url, value=the complete URL. Code registers \
 its HTTP/HTTPS origin (scheme, exact host and effective port); do not replace it with a bare host.
@@ -43,9 +44,10 @@ that exact host, not its descendants. Never shorten a subdomain to its root doma
 - Only a bare root domain with no subdomain (example.com), or an explicit request for the entire \
 site/all subdomains/domain, permits kind=root_domain and value=example.com.
 - IP address/network: kind=ip / cidr, value=the IP or CIDR.
-- Do not register company scope: a new task's company generally does not yet exist in the asset \
-store. Leave company-level scope to later planning.
+- Register the target web app's URL first: a target is created from a URL or host rule, not from a \
+CIDR. If a rule is refused because the target is shared with other campaigns, do not retry it; \
+the operator extends shared scope in Attack Surface (ASM).
 Register only scope explicitly written in the objective/description; never invent or infer \
 unmentioned domains/IPs. In reason, identify the statement supporting the scope for audit. If no \
-explicit asset scope exists, do not call add_task_scope.
+explicit target scope exists, do not call add_task_scope.
 Register any scope with add_task_scope before submitting objectives with set_goals."""

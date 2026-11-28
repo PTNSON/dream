@@ -1,7 +1,7 @@
 """Dream — a LangGraph two-graph agent skeleton.
 
 Package layout (one concern per file):
-  storage/   two graphs in Postgres (exploration + asset + constraints) — the state.
+  storage/   Postgres state: exploitation graph + attack surface (ASM) + constraints.
   tools/     graph-interaction tools + pluggable domain tools — what agents call.
   prompts/   planner/worker/goals system prompts, one module each.
   agents/    planner / worker / goals as LangGraph create_react_agent builders.

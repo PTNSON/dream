@@ -1,0 +1,18 @@
+# Quick Web Surface — fast baseline run automatically when a campaign starts.
+# Entry page + headers (tech stack), JS bundle mining (API/routes), well-known exposed files.
+name: Quick Web Surface
+description: Entry page, JS bundle routes and well-known exposed files. No probing of discovered routes.
+max_requests: 60
+js_bundles:
+  enabled: true
+  max_files: 8
+probe_discovered: false
+probes:
+  - {path: /robots.txt, asset_type: exposed_file}
+  - {path: /.well-known/security.txt, asset_type: exposed_file}
+  - {path: /ftp, asset_type: exposed_file}
+  - {path: /.env, asset_type: exposed_file}
+  - {path: /.git/HEAD, asset_type: exposed_file}
+  - {path: /metrics, asset_type: api_doc}
+  - {path: /api-docs, asset_type: api_doc}
+  - {path: /swagger.json, asset_type: api_doc}

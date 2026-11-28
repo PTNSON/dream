@@ -124,14 +124,26 @@ class ExplorationMixin:
 
     # ---- intents (frontier) ----------------------------------------------
 
-    async def add_intent(self, summary: str, asset_ids: Optional[list[int]] = None,
-                         parent_ids: Optional[list[int]] = None, priority: int = 0) -> int:
+    async def add_intent(self, summary: str, parent_ids: Optional[list[int]] = None, priority: int = 0,
+                         exposure_id: Optional[int] = None) -> int:
+        """exposure_id makes this intent an exploit branch (EntryPoint) on one attack-surface exposure."""
         require_actions()
         if parent_ids is not None and not isinstance(parent_ids, list):
             raise ValueError("parent_ids must be a list of node IDs")
         parents = list(dict.fromkeys(validate_id(pid, "parent_id") for pid in (parent_ids or [])))
+        if exposure_id is not None:
+            validate_id(exposure_id, "exposure_id")
         async with self.pool.acquire() as con:
             async with con.transaction():
+                exposure = None
+                if exposure_id is not None:
+                    exposure = await con.fetchrow(
+                        "SELECT identifier, method, asset_type, params, auth_required, test_status "
+                        "FROM asm_exposures WHERE id=$1 AND exploration_id=$2 FOR UPDATE", exposure_id, self.exp_id)
+                    if exposure is None:
+                        raise ValueError(f"exposure_id {exposure_id} is not on this campaign's attack surface")
+                    if exposure["test_status"] == "ignored":
+                        raise ValueError(f"exposure {exposure_id} is ignored by the operator")
                 parent_rows = await con.fetch(
                     "SELECT id, kind, exploration_id FROM exploration_nodes WHERE (exploration_id=$1 OR "
                     "(kind IN ('fact','finding') AND state='confirmed' AND exploration_id IN "
@@ -143,24 +155,31 @@ class ExplorationMixin:
                         raise ValueError(f"parent_id {pid} must be a fact/finding/goal/intent/begin in this task")
                 require_actions()  # Budget can expire while waiting for the connection/locks.
                 source_parents = [{'node_id': r['id'], 'source_task_id': r['exploration_id']} for r in parent_rows if r['exploration_id'] != self.exp_id]
-                payload = {"summary": summary, "asset_ids": asset_ids or []}
+                payload = {"summary": summary}
                 if source_parents:
                     payload['source_parents'] = source_parents
+                if exposure is not None:  # the worker reads its target surface straight from the intent
+                    payload["exposure"] = {k: exposure[k] for k in
+                                           ("identifier", "method", "asset_type", "params", "auth_required")}
                 nid = await con.fetchval(
-                    "INSERT INTO exploration_nodes(exploration_id, kind, payload, state, priority) "
-                    "VALUES($1,'intent',$2,'open',$3) RETURNING id",
-                    self.exp_id, payload, priority,
+                    "INSERT INTO exploration_nodes(exploration_id, kind, payload, state, priority, exposure_id) "
+                    "VALUES($1,'intent',$2,'open',$3,$4) RETURNING id",
+                    self.exp_id, payload, priority, exposure_id,
                 )
+                if exposure is not None:
+                    await con.execute(
+                        "UPDATE asm_exposures SET test_status='queued', updated_at=now() "
+                        "WHERE id=$1 AND test_status='untested'", exposure_id)
                 for pid in parents:
                     if any(r['node_id'] == pid for r in source_parents):
                         continue
                     kind = kinds[pid]
                     if kind in ("fact", "finding"):
                         await self._add_edge(con, pid, nid, "derived_from")
+                        if kind == "finding":  # exploit chain: this branch builds on a proven finding
+                            await self._add_edge(con, pid, nid, "chains_to")
                     elif kind in ("goal", "intent", "begin"):
                         await self._add_edge(con, pid, nid, "spawns")
-                for aid in asset_ids or []:
-                    await self._anchor(con, nid, aid)
                 require_actions()  # Roll back if the budget expired during the writes.
         return nid
 
@@ -203,15 +222,19 @@ class ExplorationMixin:
                      ORDER BY priority DESC, id ASC
                      FOR UPDATE SKIP LOCKED LIMIT 1
                    )
-                   RETURNING id, payload, extract(epoch FROM run_deadline_at-clock_timestamp())::double precision AS run_remaining_seconds""",
+                   RETURNING id, payload, exposure_id, extract(epoch FROM run_deadline_at-clock_timestamp())::double precision AS run_remaining_seconds""",
                     self.exp_id, owner, float(CONFIG.run_timeout_seconds),
                 )
+                if row and row["exposure_id"] is not None:
+                    await con.execute(
+                        "UPDATE asm_exposures SET test_status='testing', updated_at=now() "
+                        "WHERE id=$1 AND test_status NOT IN ('exploited','ignored')", row["exposure_id"])
         return dict(row) if row else None
 
     async def cas_intent_state(self, intent_id: int, expected: str, new: str,
                                blocked_reason: str = "", recoverable: bool = False) -> bool:
         terminal = new in ("done", "blocked", "exhausted", "stopped")
-        async with self.pool.acquire() as con:
+        async with self.pool.acquire() as con, con.transaction():
             res = await con.execute(
                 "UPDATE exploration_nodes SET state=$1, blocked_reason=$5, "
                 "completed_at = CASE WHEN $6 THEN now() ELSE NULL END "
@@ -220,6 +243,14 @@ class ExplorationMixin:
                 "WHERE id=$2 AND exploration_id=$3 AND kind='intent' AND state=$4",
                 new, intent_id, self.exp_id, expected, (blocked_reason or None), terminal, recoverable,
             )
+            if res.endswith("1") and terminal:
+                # Clean finish = tested; a blocked/stopped branch returns the exposure to the queue.
+                # Never overwrite a finding (exploited) or an operator's ignore.
+                await con.execute(
+                    "UPDATE asm_exposures x SET test_status=$3, updated_at=now() FROM exploration_nodes n "
+                    "WHERE n.id=$1 AND n.exploration_id=$2 AND x.id=n.exposure_id "
+                    "AND x.test_status NOT IN ('exploited','ignored')",
+                    intent_id, self.exp_id, "tested" if new in ("done", "exhausted") else "untested")
         return res.endswith("1")
 
     async def has_active_intent(self) -> bool:
@@ -232,9 +263,8 @@ class ExplorationMixin:
 
     # ---- facts / findings (worker write-back) -----------------------------
 
-    async def _result_assets(self, con, intent_id: int,
-                             asset_ids: Optional[list[int]]) -> list[int]:
-        """Validate explicit result anchors within this task; never infer from intent."""
+    async def _check_intent(self, con, intent_id: int) -> None:
+        """A result may only be written under an intent of THIS campaign (0/None = no intent)."""
         if intent_id:
             kind = await con.fetchval(
                 "SELECT kind FROM exploration_nodes WHERE id=$1 AND exploration_id=$2",
@@ -242,51 +272,26 @@ class ExplorationMixin:
             )
             if kind != "intent":
                 raise ValueError(f"intent_id {intent_id} is not an intent in this task")
-        if asset_ids is None:
-            return []  # Legacy calls remain unanchored, even for a single-asset intent.
-        if not isinstance(asset_ids, list) or any(
-            type(aid) is not int or not 0 < aid <= 9223372036854775807 for aid in asset_ids
-        ):
-            raise ValueError("asset_ids must be a list of positive PostgreSQL bigint IDs")
-        ids = list(dict.fromkeys(asset_ids))
-        if not ids:
-            return []  # Explicitly no asset association.
-        rows = await con.fetch(
-            "SELECT a.id FROM assets a WHERE a.id=ANY($2::bigint[]) AND ("
-            "EXISTS (SELECT 1 FROM exploration_anchors ea "
-            "JOIN exploration_nodes n ON n.id=ea.node_id "
-            "WHERE ea.asset_id=a.id AND n.exploration_id=$1) OR "
-            "EXISTS (SELECT 1 FROM task_scope ts "
-            "WHERE ts.asset_id=a.id AND ts.exploration_id=$1))",
-            self.exp_id, ids,
-        )
-        valid = {r["id"] for r in rows}
-        invalid = [aid for aid in ids if aid not in valid]
-        if invalid:
-            raise ValueError(f"asset_ids do not exist or are not associated with this task: {invalid}")
-        return ids
 
     async def record_fact(self, intent_id: int, summary: str, detail: str = "",
-                          confidence: str = "observed", evidence: str = "",
-                          asset_ids: Optional[list[int]] = None) -> int:
+                          confidence: str = "observed", evidence: str = "") -> int:
         async with self.pool.acquire() as con:
             async with con.transaction():
-                assets = await self._result_assets(con, intent_id, asset_ids)
+                await self._check_intent(con, intent_id)
                 nid = await con.fetchval(
-                    "INSERT INTO exploration_nodes(exploration_id, kind, payload, state) "
-                    "VALUES($1,'fact',$2,'confirmed') RETURNING id",
+                    "INSERT INTO exploration_nodes(exploration_id, kind, payload, state, exposure_id) "
+                    "VALUES($1,'fact',$2,'confirmed',(SELECT exposure_id FROM exploration_nodes "
+                    "WHERE id=$3 AND exploration_id=$1)) RETURNING id",
                     self.exp_id,
                     scrub({"summary": summary, "detail": detail, "confidence": confidence, "evidence": evidence}),
+                    intent_id or None,
                 )
                 if intent_id:
                     await self._add_edge(con, intent_id, nid, "yields")
-                for aid in assets:
-                    await self._anchor(con, nid, aid)
         return nid
 
     async def report_finding(self, intent_id: int, title: str, detail: str = "",
                             severity: str = "", poc: str = "", cvss_vector: str = "",
-                            asset_ids: Optional[list[int]] = None,
                             traffic_refs: Optional[list[dict]] = None,
                             trace_refs: Optional[list[dict]] = None) -> int:
         # A CVSS 3.1 base vector is authoritative: severity is derived from the score,
@@ -301,17 +306,22 @@ class ExplorationMixin:
             payload.update(cvss_vector=scored["vector"], cvss_score=scored["score"], severity=scored["severity"])
         async with self.pool.acquire() as con:
             async with con.transaction():
-                assets = await self._result_assets(con, intent_id, asset_ids)
-                nid = await con.fetchval(
-                    "INSERT INTO exploration_nodes(exploration_id, kind, payload, state) "
-                    "VALUES($1,'finding',$2,'confirmed') RETURNING id",
+                await self._check_intent(con, intent_id)
+                row = await con.fetchrow(
+                    "INSERT INTO exploration_nodes(exploration_id, kind, payload, state, exposure_id) "
+                    "VALUES($1,'finding',$2,'confirmed',(SELECT exposure_id FROM exploration_nodes "
+                    "WHERE id=$3 AND exploration_id=$1)) RETURNING id, exposure_id",
                     self.exp_id,
                     scrub(payload),
+                    intent_id or None,
                 )
+                nid = row["id"]
+                if row["exposure_id"] is not None:
+                    await con.execute(
+                        "UPDATE asm_exposures SET test_status='exploited', findings_count=findings_count+1, "
+                        "updated_at=now() WHERE id=$1 AND exploration_id=$2", row["exposure_id"], self.exp_id)
                 if intent_id:
                     await self._add_edge(con, intent_id, nid, "yields")
-                for aid in assets:
-                    await self._anchor(con, nid, aid)
                 if traffic_refs is not None or trace_refs is not None:
                     await self._bind_finding_evidence(con, nid, traffic_refs, trace_refs)
         return nid
@@ -368,8 +378,8 @@ class ExplorationMixin:
                 return None
             detail = dict(row)
             detail.update((await self._lineage(con, [node_id]))[node_id])
-            detail["asset_ids"] = [r["asset_id"] for r in await con.fetch(
-                "SELECT asset_id FROM exploration_anchors WHERE node_id=$1 ORDER BY asset_id", node_id)]
+            detail["exposure_id"] = await con.fetchval(
+                "SELECT exposure_id FROM exploration_nodes WHERE id=$1", node_id)
         return detail
 
     async def _lineage(self, con, node_ids: list[int]) -> dict:
@@ -537,25 +547,8 @@ class ExplorationMixin:
             findings_total = await con.fetchval(
                 "SELECT count(*) FROM exploration_nodes "
                 "WHERE exploration_id=$1 AND kind='finding'", self.exp_id)
-            # Per-task: assets THIS task touched (anchored by its nodes), not the whole
-            # globally-shared asset table.
-            assets_total = await con.fetchval(
-                "SELECT count(DISTINCT ea.asset_id) FROM exploration_anchors ea "
-                "JOIN exploration_nodes n ON n.id=ea.node_id AND n.exploration_id=$1",
-                self.exp_id)
-            target_assets = await self._target_assets(con)
-            cov = self._coverage_from_assets(target_assets)
-            untested_total = sum(not asset["tested"] for asset in target_assets)
-            service_ids = [a["id"] for a in target_assets if a["type"] == "service" and a["in_scope"]]
-            endpoint_parents = set()
-            if service_ids:
-                endpoint_parents = {r["parent_id"] for r in await con.fetch(
-                    "SELECT DISTINCT e.parent_id FROM asset_edges e "
-                    "JOIN assets child ON child.id=e.child_id AND child.type='endpoint' "
-                    "WHERE e.parent_id=ANY($1::bigint[])", service_ids)}
-            services_without_endpoints = [
-                {"id": a["id"], "key": a["key"], "url": (a["payload"] or {}).get("url")}
-                for a in target_assets if a["id"] in service_ids and a["id"] not in endpoint_parents]
+            cov = await self._coverage(con)
+            attack_surface = await self._attack_surface(con)
         return {
             "goal": goal, "description": description,
             "scope": [{'kind': rule.kind, 'value': rule.value} for rule in scope_policy.rules],
@@ -563,20 +556,9 @@ class ExplorationMixin:
             "open_intents": open_intents, "running_intents": running,
             "recent_done": recent_done, "recent_facts": recent_facts,
             "digests": digests,  # compressed cold-node summaries; expand_digest for detail
-            "findings_total": findings_total, "assets_total": assets_total,
-            "untested_total": untested_total,
-            "services_without_endpoints": services_without_endpoints[:50],
+            "findings_total": findings_total,
+            "attack_surface": attack_surface,  # exposures to branch on (EntryPoints)
             "coverage": cov,
             "frontier_open": counts.get("intent", {}).get("open", 0),
             "overview_truncated": budget.truncated,
         }
-
-    async def _coverage(self, con) -> dict:
-        return self._coverage_from_assets(await self._target_assets(con))
-
-    @staticmethod
-    def _coverage_from_assets(assets: list[dict]) -> dict:
-        in_scope_n = len(assets)
-        tested_n = sum(bool(a["tested"]) for a in assets)
-        pct = round(tested_n / in_scope_n * 100, 1) if in_scope_n else 0.0
-        return {"in_scope": in_scope_n, "tested": tested_n, "pct": pct}

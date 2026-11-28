@@ -19,18 +19,13 @@ const ExplorationGraph = dynamic(() => import("./exploration-graph").then((m) =>
   ssr: false,
   loading: () => <Empty title="Loading graph workspace…" />,
 });
-const CoverageGraph = dynamic(() => import("./coverage-graph").then((m) => m.CoverageGraph), {
-  ssr: false,
-  loading: () => <Empty title="Loading coverage graph…" />,
-});
 
 type Tab = { value: string; label: string; fill?: boolean; render: (id: string, task: Task) => ReactNode };
 const TABS: Tab[] = [
   { value: "sessions", label: "Session", fill: true, render: (id, task) => <SessionWorkspace id={id} task={task} /> },
   { value: "overview", label: "Overview", render: (_, task) => <TaskOverview task={task} /> },
   { value: "findings", label: "Findings", render: (id) => <TaskFindings id={id} /> },
-  { value: "graph", label: "Exploration paths", fill: true, render: (id) => <ExplorationGraph id={id} /> },
-  { value: "coverage", label: "Asset coverage", fill: true, render: (id) => <CoverageGraph id={id} /> },
+  { value: "graph", label: "Exploitation Graph", fill: true, render: (id) => <ExplorationGraph id={id} /> },
   { value: "report", label: "Report", render: (id) => <TaskReport id={id} /> },
 ];
 

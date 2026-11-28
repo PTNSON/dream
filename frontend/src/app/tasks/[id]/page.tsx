@@ -1,7 +1,7 @@
 import { notFound } from "next/navigation";
 import { TaskDetail } from "@/components/tasks/task-detail";
 
-export const metadata = { title: "Task — Dream" };
+export const metadata = { title: "Dream" };
 
 export default async function Page({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;

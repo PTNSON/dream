@@ -1,8 +1,9 @@
-"""Web tools — WebFetch + http_request (+ optional web_search), plus the scope-checked HTTP engine.
+"""Web tools — WebRequest (+ optional web_search), plus the scope-checked HTTP engine.
 
-WebFetch performs a scope-checked GET; http_request sends a scope-checked request of any method for
-targeted probing/exploitation (restored over Weaver's Bash-only model, which hurt intent throughput:
-curl runs under the 300s shell kill). make_http_caller still backs operator-defined http custom tools.
+WebRequest sends a scope-checked HTTP request of any method (GET/POST/PUT/PATCH/DELETE/...)
+for page retrieval, targeted probing and exploitation (restored over Weaver's Bash-only model,
+which hurt intent throughput: curl runs under the 300s shell kill). make_http_caller still backs
+operator-defined http custom tools.
 Every request:
   - is SCOPE-CHECKED: every hop must match the task's typed scope (empty scope refuses);
   - is RECORDED as evidence (anchored to the agent's intent), the proxy stand-in.
@@ -33,9 +34,10 @@ async def _in_scope(store, url: str) -> tuple[bool, str]:
 
 
 async def _scoped_do(store, intent_id: Optional[int], workdir: str, method: str, url: str,
-                     headers: Optional[dict], body: Optional[str], params: Optional[dict]) -> dict:
+                     headers: Optional[dict], body: Optional[str], params: Optional[dict],
+                     follow_redirects: bool = True, spill_body: bool = True) -> dict:
     """Scope-checked HTTP engine — every hop/redirect is scope-checked and recorded as evidence.
-    Shared by the WebFetch model tool and by operator-defined http custom tools."""
+    Shared by the WebRequest model tool and by operator-defined http custom tools."""
     require_actions()
     ok, why = await _in_scope(store, url)
     if not ok:
@@ -72,9 +74,10 @@ async def _scoped_do(store, intent_id: Optional[int], workdir: str, method: str,
                                   "header_pairs": list(resp.headers.multi_items()),
                                   "body": resp.text}, node_id=intent_id,
                         request_body=req.content, response_body=resp.content)
-                if resp.next_request is None:
+                if not follow_redirects or resp.next_request is None:
                     break
                 req = resp.next_request  # HTTPX preserves redirect method/cookie/auth semantics.
+                await req.aread()  # its body is an unread stream; evidence recording reads .content
             else:
                 return {"error": "redirect limit exceeded (20)"}
     except Exception as e:  # noqa: BLE001
@@ -83,8 +86,9 @@ async def _scoped_do(store, intent_id: Optional[int], workdir: str, method: str,
                                         str(e)[:500], node_id=intent_id)
         return {"error": str(e)}
     full = resp.text
+    # Programmatic callers (the ASM scanner) parse whole JS bundles; the model gets a spilled head.
     return {"url": str(resp.url), "status": resp.status_code,
-            "headers": dict(resp.headers), "body": spill(full, workdir, "http")}
+            "headers": dict(resp.headers), "body": spill(full, workdir, "http") if spill_body else full}
 
 
 def make_http_caller(store, intent_id: Optional[int], workdir: str):
@@ -98,27 +102,23 @@ def make_http_caller(store, intent_id: Optional[int], workdir: str):
 
 
 def make_web_tools(store, intent_id: Optional[int], workdir: str) -> list:
-    async def web_fetch(url: str) -> dict:
-        """GET a URL within the authorized scope and return status + headers + body (recorded)."""
-        return await _scoped_do(store, intent_id, workdir, "GET", url, None, None, None)
-
-    async def http_request(method: str, url: str, headers: Optional[dict] = None,
-                           body: Optional[str] = None, params: Optional[dict] = None) -> dict:
-        """Send ONE scope-checked HTTP request of any method and read its status, headers and full
-        body. In-process and fast (no 300s shell kill), recorded as evidence automatically. Use this
-        for targeted probing and exploitation — crafted requests, auth/session flows, payloads in
-        headers/body/params — instead of curl. Scanners for breadth still go through Bash."""
-        return await _scoped_do(store, intent_id, workdir, method, url, headers, body, params)
+    async def web_request(url: str, method: str = "GET", headers: Optional[dict] = None,
+                          body: Optional[str] = None, params: Optional[dict] = None,
+                          follow_redirects: bool = True) -> dict:
+        """Send ONE scope-checked HTTP request of any method (default GET) and read its status,
+        headers and full body. In-process and fast (no 300s shell kill), recorded as evidence
+        automatically. Use this for page retrieval, targeted probing, and exploitation instead of
+        curl. Scanners for breadth still go through Bash."""
+        return await _scoped_do(store, intent_id, workdir, method, url, headers, body, params,
+                                follow_redirects=follow_redirects)
 
     tools = [
-        StructuredTool.from_function(coroutine=web_fetch, name="WebFetch",
-            description="Fetch a URL (GET) within the authorized scope and read its response "
-                        "status, headers and full body — for fingerprinting and page retrieval."),
-        StructuredTool.from_function(coroutine=http_request, name="http_request",
-            description="Send one scope-checked HTTP request of any method (GET/POST/PUT/...) with "
-                        "optional headers, body and query params; returns status, headers and full "
-                        "body, recorded as evidence. Fast in-process probing/exploitation — prefer it "
-                        "over curl for crafted requests; it is not killed at the 300s shell timeout."),
+        StructuredTool.from_function(coroutine=web_request, name="WebRequest",
+            description="Send one scope-checked HTTP request of any method (default GET; supports "
+                        "POST/PUT/PATCH/DELETE/OPTIONS/HEAD) with optional headers, body, query "
+                        "params, and follow_redirects (set False to inspect 302 Location). Returns "
+                        "status, headers and body, recorded as evidence. Prefer over curl for "
+                        "individual requests; not killed at the 300s shell timeout."),
     ]
 
     if CONFIG.websearch_enabled:

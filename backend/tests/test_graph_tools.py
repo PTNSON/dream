@@ -9,60 +9,37 @@ from dream.tools.graph import make_planner_tools, make_worker_graph_tools
 
 
 class WorkerGraphToolTests(unittest.IsolatedAsyncioTestCase):
-    async def test_optional_assets_forwarded_and_existing_calls_remain_valid(self):
+    async def test_results_are_forwarded_without_asset_parameters(self):
         store = Mock(spec=Store)
         store.record_fact = AsyncMock(return_value=41)
         store.report_finding = AsyncMock(return_value=42)
         store.append_activity = AsyncMock()
         on_finding = Mock()
         tools = {t.name: t for t in make_worker_graph_tools(store, 10, "worker", on_finding)}
-        self.assertIn("node_detail", tools)
-        self.assertIn("list_findings", tools)
-        self.assertNotIn("list_untested_assets", tools)
-        for name, args, defaults in (
-            ("record_fact", {"summary": "fact"}, (10, "fact", "", "observed", "")),
-            ("report_finding", {"title": "issue"}, (10, "issue", "", "", "")),
-        ):
-            tool = tools[name]
-            schema = tool.args_schema.model_json_schema()
-            self.assertIn("asset_ids", schema["properties"])
-            self.assertNotIn("asset_ids", schema.get("required", []))
-            for kwargs in ({}, {"asset_ids": None}, {"asset_ids": []}, {"asset_ids": [7, 7, 8]}):
-                with self.subTest(name=name, kwargs=kwargs):
-                    result = await tool.ainvoke({**args, **kwargs})
-                    self.assertIn("#4", result)
-                    refs = {'traffic_refs': None, 'trace_refs': None} if name == 'report_finding' else {}
-                    getattr(store, name).assert_awaited_with(*defaults, asset_ids=kwargs.get("asset_ids"), **refs)
-        self.assertEqual(store.append_activity.await_count, 8)
-        self.assertEqual(on_finding.call_count, 4)
+        for gone in ("insert_asset", "list_assets", "list_untested_assets"):
+            self.assertNotIn(gone, tools)
+        self.assertIn("register_surface_exposure", tools)
+        for name in ("record_fact", "report_finding"):
+            self.assertNotIn("asset_ids", tools[name].args_schema.model_json_schema()["properties"])
+        self.assertIn("#41", await tools["record_fact"].ainvoke({"summary": "fact"}))
+        store.record_fact.assert_awaited_with(10, "fact", "", "observed", "")
+        self.assertIn("#42", await tools["report_finding"].ainvoke({"title": "issue"}))
+        store.report_finding.assert_awaited_with(10, "issue", "", "", "", "", traffic_refs=None, trace_refs=None)
+        self.assertEqual(store.append_activity.await_count, 2)
+        on_finding.assert_called_once_with("issue")
 
     async def test_validation_errors_are_actionable_without_activity_or_wakeup(self):
         store = Mock(spec=Store)
-        store.record_fact = AsyncMock(side_effect=ValueError("asset_ids not in this task: [99]"))
-        store.report_finding = AsyncMock(side_effect=ValueError("asset_ids not in this task: [99]"))
+        store.record_fact = AsyncMock(side_effect=ValueError("intent_id 99 is not an intent in this task"))
+        store.report_finding = AsyncMock(side_effect=ValueError("intent_id 99 is not an intent in this task"))
         store.append_activity = AsyncMock()
         on_finding = Mock()
         tools = {t.name: t for t in make_worker_graph_tools(store, 10, "worker", on_finding)}
         for name, args in (("record_fact", {"summary": "fact"}), ("report_finding", {"title": "issue"})):
-            result = await tools[name].ainvoke({**args, "asset_ids": [99]})
-            self.assertEqual(result, "[rejected] asset_ids not in this task: [99]")
+            result = await tools[name].ainvoke(args)
+            self.assertEqual(result, "[rejected] intent_id 99 is not an intent in this task")
         store.append_activity.assert_not_awaited()
         on_finding.assert_not_called()
-
-    async def test_asset_ids_schema_rejects_coercion_to_a_different_asset(self):
-        store = Mock(spec=Store)
-        store.record_fact = AsyncMock()
-        store.report_finding = AsyncMock()
-        store.append_activity = AsyncMock()
-        tools = {t.name: t for t in make_worker_graph_tools(store, 10, "worker")}
-        for name, args in (("record_fact", {"summary": "fact"}), ("report_finding", {"title": "issue"})):
-            for ids in ([True], [1.0], ["1"], [None], "1"):
-                with self.subTest(name=name, ids=ids):
-                    with self.assertRaisesRegex(ValidationError, "asset_ids"):
-                        await tools[name].ainvoke({**args, "asset_ids": ids})
-        store.record_fact.assert_not_awaited()
-        store.report_finding.assert_not_awaited()
-        store.append_activity.assert_not_awaited()
 
 
 class PlannerContextToolTests(unittest.IsolatedAsyncioTestCase):
@@ -91,19 +68,19 @@ class PlannerContextToolTests(unittest.IsolatedAsyncioTestCase):
         store.get_worker_output = AsyncMock(return_value={"final_text": "saved"})
         store.node_detail = AsyncMock(return_value={"id": 7, "parents": [3]})
         store.list_findings = AsyncMock(return_value=[])
-        store.list_assets = AsyncMock(return_value=[])
-        store.list_untested_assets = AsyncMock(return_value={"assets": [], "total": 0})
+        store.list_exposures = AsyncMock(return_value=[])
         for factory in (lambda: make_planner_tools(store),
                         lambda: make_worker_graph_tools(store, 10, "worker")):
             tools = {t.name: t for t in factory()}
             for name, args in (("node_detail", {"node_id": 7}),
-                               ("list_findings", {}), ("list_assets", {}),
+                               ("list_findings", {}),
                                ("get_worker_trace", {"intent_id": 7, "step_ids": [41]})):
                 await tools[name].ainvoke(args)
             store.get_worker_trace.assert_awaited_with(7, 0, 20, "", [41])
             store.node_detail.assert_awaited_with(7)
         tools = {t.name: t for t in make_planner_tools(store)}
-        self.assertEqual((await tools["list_untested_assets"].ainvoke({"page": 1, "page_size": 10}))["total"], 0)
+        self.assertEqual(await tools["list_attack_surface"].ainvoke({"min_score": 70}), [])
+        store.list_exposures.assert_awaited_once_with(test_status="untested", min_score=70, tech=None, limit=20)
         self.assertEqual(await tools["get_worker_output"].ainvoke({"intent_id": 7}),
                          {"final_text": "saved"})
         store.get_worker_trace.side_effect = ValueError("wrong task")

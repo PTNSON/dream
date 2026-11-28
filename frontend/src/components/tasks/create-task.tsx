@@ -1,14 +1,11 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useMemo, useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { Search } from "lucide-react";
 import { Button, Checkbox, Dialog, ErrorText, Field, Select, Textarea } from "@/components/ui";
 import { taskRequest } from "@/lib/task-client";
-import { systemRequest } from "@/lib/system-client";
 import type { Task } from "@/lib/task-types";
-
-type Company = { id: string; name: string };
 
 function PickList<T>({
   items, selected, label, max, onToggle, placeholder, empty,
@@ -72,16 +69,9 @@ export function CreateTask({
   const [workers, setWorkers] = useState("1");
   const [start, setStart] = useState(false);
   const [sources, setSources] = useState<string[]>([]);
-  const [assetMode, setAssetMode] = useState<"fresh" | "reuse">("fresh");
-  const [companies, setCompanies] = useState<Company[]>([]);
-  const [companyIds, setCompanyIds] = useState<string[]>([]);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const lock = useRef(false);
-
-  useEffect(() => {
-    if (open) void systemRequest<Company[]>("companies").then(setCompanies).catch(() => setCompanies([]));
-  }, [open]);
 
   const toggle = (set: typeof setSources) => (id: string, checked: boolean) =>
     set((values) => (checked ? [...values, id] : values.filter((v) => v !== id)));
@@ -101,8 +91,6 @@ export function CreateTask({
           workers: Number(workers),
           start,
           source_task_ids: sources,
-          asset_mode: assetMode,
-          company_ids: assetMode === "reuse" ? companyIds : [],
         }),
       });
       onOpenChange(false);
@@ -136,7 +124,7 @@ export function CreateTask({
             placeholder="Desired result, e.g. identify and prove every exploitable vulnerability"
           />
         </Field>
-        <Field label="Description" help="Targets, scope boundaries, constraints and any useful context. Include the allowed targets and any actions to avoid.">
+        <Field label="Description" help="Targets, scope boundaries, constraints and any useful context. The target URL named here becomes the task's Attack Surface target and defines its authorized scope; its surface is pre-scanned before agents start.">
           <Textarea
             rows={6}
             maxLength={100000}
@@ -169,40 +157,6 @@ export function CreateTask({
             empty="No other tasks yet."
           />
         </Field>
-        <Field
-          label="Asset discovery mode"
-          help={
-            assetMode === "fresh"
-              ? "Start with an empty Asset graph and discover endpoints from scratch. Still deduplicates into the global Assets inventory."
-              : "Preload previously discovered endpoints matching this task's scope or selected companies as Untested."
-          }
-        >
-          <Select
-            value={assetMode}
-            onChange={(e) => setAssetMode(e.target.value as "fresh" | "reuse")}
-            disabled={pending}
-            options={[
-              { value: "fresh", label: "Fresh discovery (empty Asset graph, discover from scratch)" },
-              { value: "reuse", label: "Reuse known assets (preload from ASM / Companies)" },
-            ]}
-          />
-        </Field>
-        {assetMode === "reuse" && (
-          <Field
-            label="Companies in scope"
-            hint={companyIds.length ? `${companyIds.length} selected` : "Optional"}
-            help="Assets and scope rules of selected companies are preloaded into this task's scope."
-          >
-            <PickList
-              items={companies}
-              selected={companyIds}
-              label={(c) => c.name}
-              onToggle={toggle(setCompanyIds)}
-              placeholder="Search company name"
-              empty="No companies yet — create them in Assets → Companies."
-            />
-          </Field>
-        )}
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
           <Checkbox checked={start} onChange={setStart} disabled={pending} label="Start after creating" />
           <div className="flex gap-2">

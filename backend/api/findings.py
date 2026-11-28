@@ -17,10 +17,10 @@ Severity = Literal['critical', 'high', 'medium', 'low', 'info', 'unrated']
 def filters(q: Annotated[str, Query(max_length=200)] = '', severity: Severity | None = None,
             state: Literal['confirmed', 'dismissed'] | None = None,
             category: Annotated[str | None, Query(max_length=200)] = None,
-            task_id: PositiveID | None = None, asset_id: PositiveID | None = None, unlinked: bool = False):
+            task_id: PositiveID | None = None, exposure_id: PositiveID | None = None, unlinked: bool = False):
     if '\x00' in q or (category is not None and '\x00' in category):
         raise HTTPException(422, 'Finding filters cannot contain NUL characters')
-    return FindingFilters(q.strip(), severity, state, category, task_id, asset_id, unlinked)
+    return FindingFilters(q.strip(), severity, state, category, task_id, exposure_id, unlinked)
 
 
 def reader(request: Request):
@@ -46,9 +46,6 @@ async def groups(request: Request, where: Filtered, page: Page = 1, limit: Limit
     return await reader(request).groups(where, page=page, limit=limit)
 
 
-@router.get('/asset-tree')
-async def asset_tree(request: Request, where: Filtered):
-    return await reader(request).asset_tree(where)
 
 
 @router.get('/export')

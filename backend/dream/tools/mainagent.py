@@ -14,10 +14,11 @@ def make_mainagent_tools(store):
         """Save strategic direction and wake this task's planner."""
         return await directives.hint(message)
 
-    async def add_intent(summary: str, asset_ids: list[StrictInt] | None = None,
-                         parent_ids: list[StrictInt] | None = None, priority: StrictInt = 9) -> dict:
-        """Queue one local high-priority check. Source fact/finding parent IDs are read-only references."""
-        return await directives.intent(summary, asset_ids, parent_ids, priority)
+    async def add_intent(summary: str, parent_ids: list[StrictInt] | None = None, priority: StrictInt = 9,
+                         exposure_id: StrictInt | None = None) -> dict:
+        """Queue one local high-priority check, optionally on one attack-surface exposure (exposure_id).
+        Source fact/finding parent IDs are read-only references."""
+        return await directives.intent(summary, parent_ids, priority, exposure_id)
 
     async def set_goals(goals: list[GoalInput]) -> dict:
         """Add explicitly requested final objectives: [{text,vulnclass?}]. Resumes completed/paused tasks."""

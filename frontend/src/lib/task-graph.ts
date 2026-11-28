@@ -3,18 +3,6 @@ import type { Node } from "./task-types";
 export type GraphNode = Node & {
   priority?: number;
   type?: string;
-  canonical_key?: string;
-  company_id?: string | number | null;
-  company_name?: string | null;
-  inherited?: boolean;
-  direct?: boolean;
-  context_only?: boolean;
-  in_scope?: boolean;
-  tested?: boolean;
-  coverage_eligible?: boolean;
-  intent_count?: number;
-  fact_count?: number;
-  finding_count?: number;
   updated_at?: string;
   owner?: string;
 };
@@ -26,7 +14,6 @@ export type GraphPage = {
   total_nodes: number;
   total_edges: number;
   snapshot_at: string;
-  coverage?: { in_scope: number; tested: number; pct: number };
   page: {
     nodes: { has_more: boolean; next_after_id: string | null };
     edges: { has_more: boolean; next_cursor: string | null };

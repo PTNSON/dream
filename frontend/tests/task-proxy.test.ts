@@ -17,13 +17,11 @@ test("task bridge only exposes the implemented task operations", () => {
     "/api/tasks/9007199254740993/start",
   );
   assert.equal(taskBackendPath(["1", "queue"], "DELETE"), "/api/tasks/1/queue");
-  assert.equal(taskBackendPath(["1", "scope"], "GET"), "/api/tasks/1/scope");
-  assert.equal(taskBackendPath(["1", "scope"], "POST"), "/api/tasks/1/scope");
-  assert.equal(taskBackendPath(["1", "scope", "2"], "DELETE"), "/api/tasks/1/scope/2");
   assert.equal(taskBackendPath(["1", "traffic", "resend"], "POST"), "/api/tasks/1/traffic/resend");
-  assert.equal(taskBackendPath(["1", "assets"], "POST"), "/api/tasks/1/assets");
-  assert.equal(taskBackendPath(["1", "assets", "2"], "DELETE"), "/api/tasks/1/assets/2");
-  assert.equal(taskBackendPath(["1", "companies"], "POST"), "/api/tasks/1/companies");
+  // Asset-graph / company / task-scope routes were removed with the asset graph (scope lives on the ASM target).
+  for (const [parts, method] of [[["1", "scope"], "GET"], [["1", "assets"], "POST"], [["1", "asset-graph"], "GET"],
+    [["1", "companies"], "POST"], [["1", "scope", "2"], "DELETE"]] as const)
+    assert.equal(taskBackendPath([...parts], method), null);
   assert.equal(
     taskBackendPath(["1", "jobs", "2"], "GET"),
     "/api/tasks/1/jobs/2",
@@ -39,7 +37,7 @@ test("task bridge only exposes the implemented task operations", () => {
   assert.equal(taskBackendPath(["1", "start"], "GET"), null);
   assert.equal(taskBackendPath(['1','agent-history'],'GET'),'/api/tasks/1/agent-history');
   assert.equal(taskBackendPath(['1','agent-history'],'POST'),null);
-  for (const path of [['1','summary'],['1','graph'],['1','assets','2','references'],['1','findings','2','retests']]) {
+  for (const path of [['1','summary'],['1','graph'],['1','nodes','2'],['1','findings','2','retests']]) {
     assert.equal(taskBackendPath(path,'GET'),`/api/tasks/${path.join('/')}`);
     assert.equal(taskBackendPath(path,'DELETE'),null);
   }

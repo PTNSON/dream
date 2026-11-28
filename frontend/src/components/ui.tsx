@@ -204,6 +204,8 @@ const STATUS_TONE: Record<string, keyof typeof TONE> = {
   stopped: "red", failed: "red", cancelled: "gray", interrupted: "red", timeout: "red", stalled: "red",
   blocked: "red", exhausted: "amber", error: "red", candidate: "amber",
   model_error: "red", tool_error: "red", model_request: "gray", model_response: "violet", tool_start: "blue", tool_end: "green",
+  // Attack-surface exposure / scan snapshot states
+  untested: "gray", testing: "blue", tested: "green", exploited: "red", ignored: "gray", partial: "amber",
 };
 export function StatusPill({ value, className }: { value: string; className?: string }) {
   const key = value?.toLowerCase?.() ?? "";

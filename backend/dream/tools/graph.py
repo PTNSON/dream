@@ -18,7 +18,6 @@ from .traffic import make_traffic_tools
 from .finding_evidence import TrafficRef, TraceRef, ref_dicts, make_finding_evidence_tools
 from .task_inputs import TodoInput
 
-_ASSET_TYPES = {"root_domain", "subdomain", "ip", "service", "endpoint"}
 
 
 def _context_reader(store, context, local):
@@ -62,13 +61,25 @@ def make_planner_tools(
     kill_work: Optional[Callable[[int, str], str]] = None,
     steer_work: Optional[Callable[[int, str], str]] = None,
 ) -> list:
-    async def add_intent(summary: str, asset_ids: Optional[list[int]] = None,
-                         parent_ids: Optional[list[StrictInt]] = None, priority: int = 0) -> str:
+    async def add_intent(summary: str, parent_ids: Optional[list[StrictInt]] = None, priority: int = 0,
+                         exposure_id: Optional[StrictInt] = None) -> str:
         try:
-            nid = await store.add_intent(summary, asset_ids, parent_ids, priority)
+            nid = await store.add_intent(summary, parent_ids, priority, exposure_id)
         except ValueError as exc:
             return f"[rejected] {exc}"
-        return f"intent #{nid} queued: {summary}"
+        return f"intent #{nid} queued: {summary}" + (f" (exposure #{exposure_id})" if exposure_id else "")
+
+    async def list_attack_surface(test_status: str = "untested", min_score: StrictInt = 0,
+                                  tech: Optional[str] = None, limit: StrictInt = 20) -> list | dict:
+        try:
+            rows = await store.list_exposures(test_status=test_status or None, min_score=min_score,
+                                              tech=tech, limit=max(1, min(limit, 100)))
+        except ValueError as exc:
+            return {"error": str(exc)}
+        keep = ("id", "identifier", "method", "asset_type", "exposure_score", "auth_required", "params",
+                "tech_stack", "test_status", "findings_count", "source")
+        return [{k: r[k] for k in keep} | {"risk_factors": [f["factor"] for f in r["risk_factors"]]}
+                for r in rows]
 
     async def prove_goal(goal_id: StrictInt, evidence_id: StrictInt, reason: str) -> str:
         try:
@@ -97,17 +108,6 @@ def make_planner_tools(
     async def list_findings(limit: int = 20) -> list:
         return await store.list_findings(limit)
 
-    async def list_assets(limit: int = 50, page: int = 1,
-                          asset_type: Optional[str] = None) -> list:
-        return await store.list_assets(limit, page, asset_type)
-
-    async def list_untested_assets(page: int = 1, page_size: int = 50,
-                                   asset_type: Optional[str] = None) -> dict:
-        try:
-            return await store.list_untested_assets(page, page_size, asset_type)
-        except ValueError as exc:
-            return {"error": str(exc)}
-
     async def expand_digest(digest_id: int) -> list:
         """Restore the detail of cold nodes a digest folded (from graph_overview.digests)."""
         return await store.expand_digest(digest_id)
@@ -123,7 +123,13 @@ def make_planner_tools(
 
     tools = [
         StructuredTool.from_function(coroutine=add_intent, name="add_intent",
-            description="Queue a new exploration intent (one-sentence direction) for a worker."),
+            description="Queue a new exploit branch (one-sentence direction) for a worker. Pass exposure_id "
+                        "when the branch attacks one attack-surface exposure (EntryPoint); the worker then "
+                        "receives that exposure's URL, method, params and auth state."),
+        StructuredTool.from_function(coroutine=list_attack_surface, name="list_attack_surface",
+            description="Page this campaign's attack-surface exposures, riskiest first. Filter by test_status "
+                        "(untested|queued|testing|tested|exploited|ignored; default untested; empty for all), "
+                        "min_score 0-100 and tech. Use the id as add_intent's exposure_id."),
         StructuredTool.from_function(coroutine=prove_goal, name="prove_goal",
             description="Prove an open goal with a required confirmed fact/finding node ID in THIS task "
                         "and a nonblank reason. Atomically saves proof, edge and goal state. "
@@ -141,12 +147,6 @@ def make_planner_tools(
             description="List reported findings (newest first)."),
         StructuredTool.from_function(coroutine=expand_digest, name="expand_digest",
             description="Expand a cold-node digest (from graph_overview.digests) to its members."),
-        StructuredTool.from_function(coroutine=list_assets, name="list_assets",
-            description="Page through in-scope and task-anchored assets, including shared discoveries. "
-                        "Includes tested, in_scope, and inherited flags; limit up to 100, page from 1."),
-        StructuredTool.from_function(coroutine=list_untested_assets, name="list_untested_assets",
-            description="Page through in-scope or task-anchored assets with no fact anchor in this task. "
-                        "Use page (from 1), page_size (up to 100), and optional asset_type."),
         StructuredTool.from_function(coroutine=get_worker_output, name="get_worker_output",
             description="Read an intent's latest saved result, or text if no result, from THIS task. "
                         "Returns state and activity_id. This is recorded output, not a full transcript."),
@@ -179,25 +179,34 @@ def make_planner_tools(
     return tools
 
 
-# ---- WORKER: write assets/facts/findings; read other workers' traces ----
+# ---- WORKER: write surface/facts/findings; read other workers' traces ----
 def make_worker_graph_tools(store: Store, intent_id: int, worker: str,
                             on_finding: Optional[Callable[[str], None]] = None,
                             on_finding_recorded: Optional[Callable[[int, str], None]] = None,
                             workdir: Optional[str] = None) -> list:
-    async def insert_asset(type: str, payload: dict) -> str:
-        """type is one of root_domain|subdomain|ip|service|endpoint."""
-        if type not in _ASSET_TYPES:
-            return (f"[rejected] '{type}' is not a valid asset type. Use one of "
-                    f"{sorted(_ASSET_TYPES)}. For credentials/versions/fingerprints/other "
-                    "observations use record_fact instead.")
-        aid = await store.insert_asset(type, payload, owner_node=intent_id)
-        return f"asset #{aid} ({type}) saved"
+    async def register_surface_exposure(url: str, method: str = "GET", asset_type: str = "endpoint",
+                                        params: Optional[list[str]] = None, auth_required: Optional[bool] = None,
+                                        tech_stack: Optional[list[str]] = None) -> str:
+        target = await store.campaign_target()
+        if target is None:
+            return "[rejected] this campaign has no attack-surface target"
+        try:
+            if not (await store.scope_policy()).allows_url(url):
+                return f"[rejected] {url} is outside this campaign's authorized scope"
+            exposure = await store.add_exposure(
+                target["id"], url, method=method, asset_type=asset_type, params=params or [],
+                auth_required=auth_required, tech_stack=tech_stack or [], source="agent_runtime")
+        except ValueError as exc:
+            return f"[rejected] {exc}"
+        if exposure["created"]:
+            return (f"exposure #{exposure['id']} registered ({exposure['identifier']}, score "
+                    f"{exposure['exposure_score']}); the planner will schedule it")
+        return f"exposure #{exposure['id']} already on the surface; details refreshed (score {exposure['exposure_score']})"
 
     async def record_fact(summary: str, detail: str = "", confidence: str = "observed",
-                         evidence: str = "", asset_ids: Optional[list[StrictInt]] = None) -> str:
+                         evidence: str = "") -> str:
         try:
-            nid = await store.record_fact(intent_id, summary, detail, confidence, evidence,
-                                          asset_ids=asset_ids)
+            nid = await store.record_fact(intent_id, summary, detail, confidence, evidence)
         except ValueError as exc:
             return f"[rejected] {exc}"
         await store.append_activity(worker, "result", summary, detail, node_id=intent_id)
@@ -205,12 +214,11 @@ def make_worker_graph_tools(store: Store, intent_id: int, worker: str,
 
     async def report_finding(title: str, detail: str = "", severity: str = "", poc: str = "",
                             cvss_vector: str = "",
-                            asset_ids: Optional[list[StrictInt]] = None,
                             traffic_refs: Optional[list[TrafficRef]] = None,
                             trace_refs: Optional[list[TraceRef]] = None) -> str:
         try:
             nid = await store.report_finding(intent_id, title, detail, severity, poc, cvss_vector,
-                                             asset_ids=asset_ids, traffic_refs=ref_dicts(traffic_refs),
+                                             traffic_refs=ref_dicts(traffic_refs),
                                              trace_refs=ref_dicts(trace_refs))
         except ValueError as exc:
             return f"[rejected] {exc}"
@@ -242,40 +250,34 @@ def make_worker_graph_tools(store: Store, intent_id: int, worker: str,
     async def list_findings(limit: int = 20) -> list:
         return await store.list_findings(max(1, min(limit, 100)))
 
-    async def list_assets(limit: int = 50, page: int = 1,
-                          asset_type: Optional[str] = None) -> list:
-        return await store.list_assets(max(1, min(limit, 100)), page, asset_type)
-
     graph_tools = [
-        StructuredTool.from_function(coroutine=insert_asset, name="insert_asset",
-            description="Save a newly discovered asset to the global asset graph (dedup is automatic)."),
+        StructuredTool.from_function(coroutine=register_surface_exposure, name="register_surface_exposure",
+            description="Add a newly discovered, in-scope web surface (endpoint, API route, JS route, API doc, "
+                        "exposed file, auth surface) to the campaign's attack surface. asset_type is one of "
+                        "endpoint|api_route|js_route|api_doc|exposed_file|auth_surface|static_asset; params are "
+                        "input parameter names; auth_required true/false if you observed it. It is scored "
+                        "automatically and queued as untested for the planner."),
         StructuredTool.from_function(coroutine=record_fact, name="record_fact",
             description="Record a conclusion/fact for your intent. Consolidate into one fact where possible. "
-                        "Pass asset_ids for only the assets this result concerns, from your intent's "
-                        "asset_ids or insert_asset's returned ID. Omitted/null or [] creates no asset "
-                        "anchors; IDs must already belong to this task. Do not copy all intent assets blindly."),
+                        "It is linked to your intent's exposure automatically."),
         StructuredTool.from_function(coroutine=report_finding, name="report_finding",
             description="Report a confirmed, reproduced issue with evidence/PoC. Pass a cvss_vector: a CVSS "
                         "3.1 base vector string 'CVSS:3.1/AV:/AC:/PR:/UI:/S:/C:/I:/A:' — AV (attack vector) "
                         "N/A/L/P, AC (complexity) L/H, PR (privileges) N/L/H, UI (user interaction) N/R, S "
                         "(scope) U/C, and C/I/A (confidentiality/integrity/availability impact) H/L/N. Severity "
                         "is computed from it, so set the metrics to match what you actually achieved; an invalid "
-                        "vector rejects the report. Pass asset_ids for only the affected assets, from your "
-                        "intent's asset_ids or insert_asset's returned ID. Omitted/null or [] creates no asset "
-                        "anchors; IDs must already belong to this task. Optionally bind inspected traffic_refs/"
+                        "vector rejects the report. It is linked to your intent's exposure, which becomes exploited. "
+                        "Optionally bind inspected traffic_refs/"
                         "trace_refs in reproduction order; see bind_finding_evidence. Traffic is optional; do "
                         "not guess IDs or repeat probes just for capture."),
         StructuredTool.from_function(coroutine=search_worker_traces, name="search_worker_traces",
             description="Search other workers' stored observations in THIS task before repeating work. "
                         "Use returned node_id and id with get_worker_trace for full stored details."),
         StructuredTool.from_function(coroutine=node_detail, name="node_detail",
-            description="Read this task's node payload, state, lineage and asset IDs."),
+            description="Read this task's node payload, state, lineage and exposure_id."),
         StructuredTool.from_function(coroutine=list_findings, name="list_findings",
             description="Check this task's existing findings before reporting a duplicate. Inspect state "
                         "and node_detail; a similar title alone does not establish duplication."),
-        StructuredTool.from_function(coroutine=list_assets, name="list_assets",
-            description="Look up in-scope shared or task-anchored asset IDs, page by page. "
-                        "Do not invent IDs or treat every listed asset as tested."),
         _trace_tool(store, workdir),
         StructuredTool.from_function(coroutine=ask_side_question, name="ask_side_question",
             description="Ask a focused sub-question answered in a separate context budget."),

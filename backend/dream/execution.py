@@ -8,8 +8,9 @@ from time import monotonic
 
 
 _SAVE_TOOLS = frozenset({
-    "record_fact", "report_finding", "insert_asset", "prove_goal", "todo_write",
-    "graph_overview", "node_detail", "list_facts", "list_findings", "list_assets",
+    "record_fact", "report_finding", "prove_goal", "todo_write",
+    "register_surface_exposure", "list_attack_surface",
+    "graph_overview", "node_detail", "list_facts", "list_findings",
     "expand_digest", "get_worker_output", "get_worker_trace", "search_worker_traces",
     "traffic_search", "traffic_get", "traffic_blob", "Read", "Write", "Edit", "LS",
     "Glob", "Grep", "get_finding_detail", "update_finding_report",

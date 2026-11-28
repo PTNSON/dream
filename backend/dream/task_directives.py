@@ -54,18 +54,15 @@ class TaskDirectives:
                                      self.task_id, {'type':'operator', 'text':message})
             return await self._save(con, 'hint', {'message':message}, nid)
 
-    async def intent(self, summary, asset_ids=None, parent_ids=None, priority=9):
+    async def intent(self, summary, parent_ids=None, priority=9, exposure_id=None):
         summary = text(summary, 'summary')
         if type(priority) is not int or not 0<=priority<=10:
             raise ValueError('priority must be between 0 and 10')
-        if asset_ids is not None and (not isinstance(asset_ids,list) or any(type(i) is not int or i<=0 for i in asset_ids)):
-            raise ValueError('asset_ids must contain positive IDs')
         async with self.pool.acquire() as con, con.transaction():
             await self._task(con, work=True)
             store = Store(_ConnectionPool(con), self.task_id)
-            # The existing task-scope validation applies, without inheriting any source scope.
-            assets = await store._result_assets(con, 0, asset_ids)
-            nid = await store.add_intent(summary, assets, parent_ids, priority)
+            # add_intent checks the exposure belongs to THIS campaign's surface (never a source task's).
+            nid = await store.add_intent(summary, parent_ids, priority, exposure_id)
             await con.execute("UPDATE exploration_nodes SET payload=payload || '{\"operator_one_off\":true}'::jsonb WHERE id=$1", nid)
             return await self._save(con, 'changed', {'message':f'Operator added intent #{nid}: {summary}'}, nid, True)
 

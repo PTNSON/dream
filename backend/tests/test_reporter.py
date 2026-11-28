@@ -212,12 +212,12 @@ class ReporterPostgresTests(unittest.IsolatedAsyncioTestCase):
         await self.store.add_task_scope("root_domain", "example.test")
         initial = await self.store.add_intent("initial reconnaissance")
         self.fact = await self.store.record_fact(initial, "item endpoint found")
-        self.intent = await self.store.add_intent("validate item authorization", parent_ids=[self.fact])
-        self.asset = await self.store.insert_asset(
-            "endpoint", {"url": "https://example.test/api/item"}, self.intent)
+        target = (await self.store.campaign_target())["id"]
+        self.exposure = (await self.store.add_exposure(target, "https://example.test/api/item", asset_type="api_route"))["id"]
+        self.intent = await self.store.add_intent("validate item authorization", parent_ids=[self.fact],
+                                                  exposure_id=self.exposure)
         self.finding = await self.store.report_finding(
-            self.intent, "item access control", "original worker detail", "high", "original worker PoC",
-            asset_ids=[self.asset])
+            self.intent, "item access control", "original worker detail", "high", "original worker PoC")
         self.evidence = await self.store.record_evidence(
             "GET", "https://example.test/api/item?id=2", 200,
             {"method": "GET", "body": "", "headers": {"Cookie": "session=fixture"}},
@@ -244,12 +244,12 @@ class ReporterPostgresTests(unittest.IsolatedAsyncioTestCase):
             await cli.amain()
         return output.getvalue()
 
-    async def test_finding_context_contains_lineage_affected_assets_and_intent_evidence(self):
+    async def test_finding_context_contains_lineage_exposure_and_intent_evidence(self):
         detail = await self.tools["get_finding_detail"].ainvoke({"finding_id": self.finding})
         self.assertEqual(detail["payload"]["detail"], "original worker detail")
         self.assertEqual(detail["source_intent"]["id"], self.intent)
         self.assertEqual([p["id"] for p in detail["intent_parents"]], [self.fact])
-        self.assertEqual([a["id"] for a in detail["assets"]], [self.asset])
+        self.assertEqual((detail["exposure"]["id"], detail["exposure"]["test_status"]), (self.exposure, "exploited"))
         self.assertEqual([e["id"] for e in detail["intent_evidence"]], [self.evidence])
         traces = await self.tools["search_worker_traces"].ainvoke({"query": "item"})
         self.assertEqual(traces[0]["detail"], "full recorded ownership validation output")
@@ -257,7 +257,7 @@ class ReporterPostgresTests(unittest.IsolatedAsyncioTestCase):
         # Existing planner/worker search responses stay lightweight.
         self.assertNotIn("detail", (await self.store.search_worker_traces("item"))[0])
 
-    async def test_report_update_preserves_payload_anchors_and_rejects_wrong_nodes(self):
+    async def test_report_update_preserves_payload_exposure_and_rejects_wrong_nodes(self):
         before = await self.store.node_detail(self.finding)
         saved = await self.tools["update_finding_report"].ainvoke({
             "finding_id": self.finding, "report_markdown": " \n" + MARKDOWN + "\x00 "})
@@ -268,7 +268,7 @@ class ReporterPostgresTests(unittest.IsolatedAsyncioTestCase):
         await self.tools["update_finding_report"].ainvoke({"finding_id": self.finding, "report_markdown": MARKDOWN})
         async with self.pool.acquire() as con:
             self.assertEqual(await con.fetchval(
-                "SELECT count(*) FROM exploration_anchors WHERE node_id=$1", self.finding), 1)
+                "SELECT exposure_id FROM exploration_nodes WHERE id=$1", self.finding), self.exposure)
         unbound = {t.name: t for t in make_reporter_tools(self.store)}
         other = await Store.create_task(self.pool, "another task")
         foreign = await other.report_finding(0, "foreign")

@@ -203,7 +203,7 @@ export default function TasksPage() {
                 resource.error ? "Tasks unavailable" : resource.loading ? "Loading tasks…" : search || status !== "all" ? "No matching tasks" : "No tasks yet"
               }
             >
-              {resource.error ? "Refresh once the backend is available." : "Create a task with an objective and scope to get started."}
+              {resource.error ? "Refresh once the backend is available." : "Create a task with an objective and target to get started."}
             </Empty>
           )}
           <Pager

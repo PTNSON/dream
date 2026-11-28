@@ -1,60 +1,13 @@
-"""Operator-managed asset deny rules and the durable in-app notification channel."""
+"""The durable in-app notification channel."""
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, Request
 
-from dream.storage.asset_blocking import AssetBlockInput, list_blocks
 from .graphs import AfterID, PageSize, no_store
-from .interception import RowId, RuleEnabled, serialize
+from .interception import RuleEnabled, serialize
 from .registry import authenticated
 
 router = APIRouter(prefix='/api', dependencies=[Depends(authenticated), Depends(no_store)])
-
-
-def found(row):
-    if row is None:
-        raise HTTPException(404, 'Asset blocking rule not found')
-    return serialize(row)
-
-
-@router.get('/asset-blocks')
-async def blocks(request: Request):
-    async with request.app.state.pool.acquire() as con:
-        return [serialize(row) for row in await list_blocks(con)]
-
-
-@router.post('/asset-blocks', status_code=201)
-async def create_block(body: AssetBlockInput, request: Request):
-    async with request.app.state.pool.acquire() as con:
-        row = await con.fetchrow("""
-            INSERT INTO asset_block_rules (kind,pattern,note,enabled) VALUES ($1,$2,$3,$4) RETURNING *
-        """, body.kind, body.pattern, body.note, body.enabled)
-    return serialize(row)
-
-
-@router.put('/asset-blocks/{rule_id}')
-async def edit_block(rule_id: RowId, body: AssetBlockInput, request: Request):
-    async with request.app.state.pool.acquire() as con:
-        row = await con.fetchrow("""
-            UPDATE asset_block_rules SET kind=$2,pattern=$3,note=$4,enabled=$5 WHERE id=$1 RETURNING *
-        """, rule_id, body.kind, body.pattern, body.note, body.enabled)
-    return found(row)
-
-
-@router.patch('/asset-blocks/{rule_id}')
-async def enable_block(rule_id: RowId, body: RuleEnabled, request: Request):
-    async with request.app.state.pool.acquire() as con:
-        row = await con.fetchrow(
-            'UPDATE asset_block_rules SET enabled=$2 WHERE id=$1 RETURNING *', rule_id, body.enabled,
-        )
-    return found(row)
-
-
-@router.delete('/asset-blocks/{rule_id}')
-async def delete_block(rule_id: RowId, request: Request):
-    async with request.app.state.pool.acquire() as con:
-        row = await con.fetchrow('DELETE FROM asset_block_rules WHERE id=$1 RETURNING id', rule_id)
-    return found(row)
 
 
 @router.get('/notifications/settings')

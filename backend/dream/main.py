@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import os
 import re
 import sys
 
@@ -106,6 +107,20 @@ async def _decompose(store: Store, goal: str, desc: str) -> None:
             log.warning("no scope registered and none derivable from objective; HTTP requests are blocked")
 
 
+async def _prescan(store: Store) -> None:
+    """Map the campaign target's web surface before the planner starts. Never blocks the run:
+    run_prescan records failures on the snapshot instead of raising."""
+    log = logging.getLogger("dream")
+    target = await store.campaign_target()
+    if target is None:
+        log.warning("no ASM target linked to this campaign; skipping the surface pre-scan")
+        return
+    from .asm.prescan import run_prescan
+    summary = await run_prescan(store, target["id"], target["base_url"], target["profile"],
+                                workdir=os.path.join(CONFIG.command_workdir, f"exp{store.exp_id}"))
+    log.info("asm pre-scan of %s: %s", target["base_url"], summary)
+
+
 async def _summary(store: Store) -> str:
     ov = await store.graph_overview()
     lines = [
@@ -113,7 +128,7 @@ async def _summary(store: Store) -> str:
         f"intents     : {ov['counts'].get('intent', {})}",
         f"facts       : {sum((ov['counts'].get('fact') or {}).values())}",
         f"findings    : {ov['findings_total']}",
-        f"assets      : {ov['assets_total']}",
+        f"exposures   : {ov['attack_surface']['total']} on the attack surface",
         f"coverage    : {ov['coverage']['tested']}/{ov['coverage']['in_scope']} "
         f"in-scope ({ov['coverage']['pct']}%)",
     ]
@@ -303,6 +318,7 @@ async def execute_task(store, goal, description='', *, workers=None, resume=Fals
         if not resume:
             try:
                 await _decompose(store, goal, description)
+                await _prescan(store)
                 await owner.mark_ready()
             except asyncio.CancelledError:
                 async with store.pool.acquire() as con:

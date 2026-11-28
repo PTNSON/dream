@@ -28,58 +28,6 @@ async def not_found_handler(request, exc: GraphNotFound):
     return JSONResponse(status_code=404, content={'detail': str(exc)})
 
 
-@router.get('/assets/graph')
-async def global_assets(request: Request, page: Annotated[dict, Depends(graph_page)], type: str | None = None, q: Annotated[str, Query(max_length=200)] = ''):
-    return await reader(request).assets(type=type, q=q, **page)
-
-
-@router.get('/assets/list')
-async def global_asset_list(request: Request, type: str | None = None, q: Annotated[str, Query(max_length=200)] = '',
-                            after_id: AfterID = 0, limit: PageSize = 50):
-    return await reader(request).asset_list(type=type, q=q, after_id=after_id, limit=limit)
-
-
-@router.get('/assets/{asset_id}')
-async def global_asset(asset_id: int, request: Request):
-    return await reader(request).asset_detail(asset_id)
-
-
-@router.get('/assets/{asset_id}/neighbors')
-async def global_neighbors(asset_id: int, request: Request, direction: str = 'children', after_id: AfterID = 0, limit: PageSize = 100):
-    return await reader(request).asset_neighbors(asset_id, direction=direction, after_id=after_id, limit=limit)
-
-
-@router.get('/assets/{asset_id}/tasks')
-async def global_asset_tasks(asset_id: int, request: Request, after_id: AfterID = 0, limit: PageSize = 100):
-    return await reader(request).asset_tasks(asset_id, after_id=after_id, limit=limit)
-
-
-@router.get('/tasks/{task_id}/asset-graph')
-async def task_assets(task_id: int, request: Request, page: Annotated[dict, Depends(graph_page)], type: str | None = None, q: Annotated[str, Query(max_length=200)] = ''):
-    return await reader(request).assets(task_id, type=type, q=q, **page)
-
-
-@router.get('/tasks/{task_id}/assets')
-async def task_asset_list(task_id: int, request: Request, type: str | None = None,
-                          q: Annotated[str, Query(max_length=200)] = '', after_id: AfterID = 0, limit: PageSize = 50):
-    return await reader(request).asset_list(task_id, type=type, q=q, after_id=after_id, limit=limit)
-
-
-@router.get('/tasks/{task_id}/assets/{asset_id}')
-async def task_asset(task_id: int, asset_id: int, request: Request):
-    return await reader(request).asset_detail(asset_id, task_id)
-
-
-@router.get('/tasks/{task_id}/assets/{asset_id}/neighbors')
-async def task_neighbors(task_id: int, asset_id: int, request: Request, direction: str = 'children', after_id: AfterID = 0, limit: PageSize = 100):
-    return await reader(request).asset_neighbors(asset_id, task_id, direction=direction, after_id=after_id, limit=limit)
-
-
-@router.get('/tasks/{task_id}/assets/{asset_id}/references')
-async def task_asset_references(task_id: int, asset_id: int, request: Request, kind: str | None = None, after_id: AfterID = 0, limit: PageSize = 100):
-    return await reader(request).asset_references(task_id, asset_id, kind=kind, after_id=after_id, limit=limit)
-
-
 @router.get('/tasks/{task_id}/graph')
 async def task_graph(task_id: int, request: Request, page: Annotated[dict, Depends(graph_page)], kind: str | None = None, state: str | None = None,
                      q: Annotated[str, Query(max_length=200)] = '', node_id: PositiveID | None = None):

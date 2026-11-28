@@ -10,12 +10,9 @@ from .storage import Store
 from .storage.base import literal_contains, validate_id
 from .storage.report import finding_report_metadata
 
-ASSET_TYPES = ('root_domain', 'subdomain', 'ip', 'service', 'endpoint')
 NODE_KINDS = ('begin', 'goal', 'intent', 'fact', 'finding', 'hint', 'digest')
 _NODE_FIELDS = """n.id,n.kind,n.state,n.priority,n.owner,n.blocked_reason,n.created_at,n.updated_at,n.completed_at,
     left(COALESCE(NULLIF(n.payload->>'title',''),NULLIF(n.payload->>'summary',''),NULLIF(n.payload->>'text',''),n.kind),500) AS label"""
-_ASSET_FIELDS = '''a.id,a.type,a.key,a.payload,a.company_id,a.company_source,
-    (SELECT name FROM companies WHERE id=a.company_id) AS company_name,a.created_at,a.last_seen'''
 
 
 class GraphNotFound(ValueError):
@@ -98,24 +95,6 @@ def _node(row):
     return result
 
 
-def _asset(row, policy=None):
-    result = dict(row)
-    data = result.pop('payload') or {}
-    result['id'] = str(result['id'])
-    result['canonical_key'] = result.pop('key')
-    result['key'] = 'asset:' + result['id']
-    result['label'] = str(data.get('url') or data.get('domain') or data.get('ip') or result['canonical_key'])[:500]
-    if policy is not None:
-        targeted, concluded = result.pop('targeted'), result.pop('concluded')
-        result['in_scope'] = result.pop('scope_match')
-        result['coverage_eligible'] = targeted
-        result['tested'] = result['coverage_eligible'] and concluded
-        result['context_only'] = not result['direct']
-    else:
-        result['context_only'] = not result['matches_filter']
-    return result
-
-
 class GraphReader:
     def __init__(self, pool): self.pool = pool
 
@@ -128,7 +107,7 @@ class GraphReader:
                 raise GraphNotFound('task not found')
             yield con
 
-    async def _page(self, con, cte, params, context, *, after_id, node_limit, edge_cursor, edge_limit, asset=False, policy=None):
+    async def _page(self, con, cte, params, context, *, after_id, node_limit, edge_cursor, edge_limit):
         _nonnegative(after_id, 'after_id'); _limit(node_limit, 'node_limit'); _limit(edge_limit, 'edge_limit')
         src, dst, rel = _parse_cursor(edge_cursor, context)
         # Counts, primary pages and supplemental endpoint nodes share one RR snapshot.
@@ -141,10 +120,9 @@ class GraphReader:
         main_ids = {r['id'] for r in nodes}
         missing = sorted({r[k] for r in edges for k in ('src', 'dst')} - main_ids)
         endpoints = await con.fetch(cte + f' SELECT * FROM visible WHERE id=ANY(${len(base)+1}::bigint[]) ORDER BY id', *base, missing) if missing else []
-        render = (lambda row: _asset(row, policy)) if asset else _node
         return {'schema_version': 1, 'view': context['view'], 'task_id': str(context['task_id']) if context.get('task_id') is not None else None,
                 'snapshot_at': await con.fetchval('SELECT transaction_timestamp()'),
-                'nodes': [render(r) for r in nodes], 'edge_nodes': [render(r) for r in endpoints],
+                'nodes': [_node(r) for r in nodes], 'edge_nodes': [_node(r) for r in endpoints],
                 'edges': [{'src': str(r['src']), 'dst': str(r['dst']), 'rel': r['rel']} for r in edges],
                 'total_nodes': totals['nodes'], 'total_edges': totals['edges'],
                 'filters': {k: v for k, v in context.items() if k not in ('view', 'task_id')},
@@ -175,52 +153,6 @@ class GraphReader:
             context = {'view': 'exploration', 'task_id': task_id, 'kind': kind, 'state': state, 'q': q, 'node_id': node_id}
             return await self._page(con, cte, p, context, after_id=after_id, node_limit=node_limit, edge_cursor=edge_cursor, edge_limit=edge_limit)
 
-    def _asset_cte(self, p, task_id, atype, query, targets=None):
-        terms = []
-        if atype: terms.append('a.type=' + p.add(atype, 'text'))
-        if query: terms.append('a.key ILIKE ' + p.add(literal_contains(query), 'text'))
-        match = ' AND '.join(terms) or 'true'
-        if task_id is None:
-            if not atype and not query:
-                return ('WITH visible AS (SELECT ' + _ASSET_FIELDS + ',true AS matches_filter FROM assets a), '
-                        'links AS (SELECT parent_id AS src,child_id AS dst,rel FROM asset_edges)')
-            return ('WITH RECURSIVE seeds AS (SELECT a.id FROM assets a WHERE ' + match + '), '
-                    'tree(id) AS (SELECT id FROM seeds UNION SELECT e.parent_id FROM asset_edges e JOIN tree t ON t.id=e.child_id), '
-                    'visible AS (SELECT ' + _ASSET_FIELDS + ',EXISTS(SELECT 1 FROM seeds s WHERE s.id=a.id) AS matches_filter '
-                    'FROM assets a JOIN tree t ON t.id=a.id), '
-                    'links AS (SELECT e.parent_id AS src,e.child_id AS dst,e.rel FROM asset_edges e JOIN visible s ON s.id=e.parent_id JOIN visible d ON d.id=e.child_id)')
-        task = p.add(task_id, 'bigint')
-        target_ids = p.add([r['id'] for r in (targets or [])], 'bigint[]')
-        scope_ids = p.add([r['id'] for r in (targets or []) if r['in_scope']], 'bigint[]')
-        inherited_ids = p.add([r['id'] for r in (targets or []) if r['inherited']], 'bigint[]')
-        return (f'WITH RECURSIVE anchored AS (SELECT ea.asset_id AS id, '
-                f"bool_or(n.kind='fact') AS concluded,count(*) FILTER(WHERE n.kind='intent') AS intent_count, "
-                "count(*) FILTER(WHERE n.kind='fact') AS fact_count,count(*) FILTER(WHERE n.kind='finding') AS finding_count "
-                f'FROM exploration_anchors ea JOIN exploration_nodes n ON n.id=ea.node_id WHERE n.exploration_id={task} GROUP BY ea.asset_id), '
-                f'associated AS (SELECT unnest({target_ids}) AS id), '
-                f'seeds AS (SELECT a.id FROM assets a JOIN associated t ON t.id=a.id WHERE {match}), '
-                'tree(id) AS (SELECT id FROM seeds UNION SELECT e.parent_id FROM asset_edges e JOIN tree t ON t.id=e.child_id), '
-                'visible AS (SELECT ' + _ASSET_FIELDS + ',EXISTS(SELECT 1 FROM associated s WHERE s.id=a.id) AS direct, '
-                'EXISTS(SELECT 1 FROM seeds s WHERE s.id=a.id) AS matches_filter, '
-                f'(a.id=ANY({target_ids})) AS targeted,(a.id=ANY({scope_ids})) AS scope_match, '
-                f'(a.id=ANY({inherited_ids})) AS inherited,COALESCE(r.concluded,false) AS concluded, '
-                'COALESCE(r.intent_count,0) AS intent_count,COALESCE(r.fact_count,0) AS fact_count,COALESCE(r.finding_count,0) AS finding_count '
-                'FROM assets a JOIN tree t ON t.id=a.id LEFT JOIN anchored r ON r.id=a.id), '
-                'links AS (SELECT e.parent_id AS src,e.child_id AS dst,e.rel FROM asset_edges e JOIN visible s ON s.id=e.parent_id JOIN visible d ON d.id=e.child_id)')
-
-    async def assets(self, task_id=None, *, type=None, q='', after_id=0, node_limit=100, edge_cursor=None, edge_limit=200):
-        _filters(type, ASSET_TYPES, None, q)
-        async with self._snapshot(task_id) as con:
-            store = Store(_ConnectionPool(con), task_id) if task_id is not None else None
-            targets = await store._target_assets(con) if store else None
-            p = _Params(); cte = self._asset_cte(p, task_id, type, q, targets)
-            policy = await store._scope_policy(con) if store else None
-            context = {'view': 'task_assets' if store else 'global_assets', 'task_id': task_id, 'type': type, 'q': q}
-            result = await self._page(con, cte, p, context, after_id=after_id, node_limit=node_limit, edge_cursor=edge_cursor, edge_limit=edge_limit, asset=True, policy=policy)
-            result['edge_direction'] = 'parent_to_child'
-            if store: result['coverage'] = await store._coverage(con)
-            return result
-
     async def node_detail(self, task_id, node_id):
         validate_id(node_id, 'node_id')
         async with self._snapshot(task_id) as con:
@@ -231,125 +163,12 @@ class GraphReader:
             if detail['kind'] == 'finding':
                 payload = detail['payload'] if isinstance(detail['payload'], dict) else {}
                 detail.update(finding_report_metadata(payload.get('report'), extra['evidence_version'], extra['report_evidence_version']))
-            for key in ('parents', 'yields', 'asset_ids'): detail[key] = [str(i) for i in detail[key]]
+            for key in ('parents', 'yields'): detail[key] = [str(i) for i in detail[key]]
+            if detail['exposure_id'] is not None: detail['exposure_id'] = str(detail['exposure_id'])
             if detail['from_intent'] is not None: detail['from_intent'] = str(detail['from_intent'])
             detail['id'], detail['task_id'] = str(node_id), str(task_id)
             detail['edge_count'] = await con.fetchval('SELECT count(*) FROM exploration_edges e JOIN exploration_nodes s ON s.id=e.src_id AND s.exploration_id=$1 JOIN exploration_nodes d ON d.id=e.dst_id AND d.exploration_id=$1 WHERE e.exploration_id=$1 AND (e.src_id=$2 OR e.dst_id=$2)', task_id, node_id)
             return detail
-
-    async def asset_detail(self, asset_id, task_id=None):
-        validate_id(asset_id, 'asset_id')
-        async with self._snapshot(task_id) as con:
-            store = Store(_ConnectionPool(con), task_id) if task_id is not None else None
-            p = _Params(); cte = self._asset_cte(p, task_id, None, '', await store._target_assets(con) if store else None)
-            row = await con.fetchrow(cte + f' SELECT * FROM visible WHERE id=${len(p.values)+1}', *p.values, asset_id)
-            if row is None: raise GraphNotFound('asset not found in this graph')
-            policy = await Store(_ConnectionPool(con), task_id)._scope_policy(con) if task_id is not None else None
-            result = _asset(row, policy); result['payload'] = row['payload']; result['task_id'] = str(task_id) if task_id is not None else None
-            counts = await con.fetchrow(cte + f' SELECT count(*) FILTER(WHERE dst=${len(p.values)+1}) AS parents,count(*) FILTER(WHERE src=${len(p.values)+1}) AS children FROM links', *p.values, asset_id)
-            result.update(dict(counts))
-            return result
-
-    async def asset_list(self, task_id=None, *, type=None, q='', after_id=0, limit=50):
-        _filters(type, ASSET_TYPES, None, q)
-        _nonnegative(after_id, 'after_id')
-        _limit(limit, 'limit')
-        async with self._snapshot(task_id) as con:
-            params = _Params()
-            where = []
-            targets = {}
-            if task_id is not None:
-                targets = {asset['id']: asset for asset in await Store(_ConnectionPool(con), task_id)._target_assets(con)}
-                where.append('a.id=ANY(' + params.add(list(targets), 'bigint[]') + ')')
-
-            counts_sql = 'SELECT a.type, count(*) AS count FROM assets a'
-            if where:
-                counts_sql += ' WHERE ' + ' AND '.join(where)
-            counts = {row['type']: row['count'] for row in
-                      await con.fetch(counts_sql + ' GROUP BY a.type', *params.values)}
-
-            if type:
-                where.append('a.type=' + params.add(type, 'text'))
-            if q:
-                where.append('a.key ILIKE ' + params.add(literal_contains(q), 'text'))
-            match = ' AND '.join(where) or 'true'
-            total = await con.fetchval('SELECT count(*) FROM assets a WHERE ' + match, *params.values)
-            cursor = params.add(after_id, 'bigint')
-            size = params.add(limit + 1, 'int')
-            link_field = 'false'
-            if task_id is not None:
-                task = params.add(task_id, 'bigint')
-                link_field = ('EXISTS(SELECT 1 FROM task_scope ts WHERE ts.asset_id=a.id '
-                              f"AND ts.exploration_id={task} AND ts.source='manual')")
-            rows = await con.fetch(
-                f'SELECT {_ASSET_FIELDS},true AS matches_filter,{link_field} AS manually_linked '
-                f'FROM assets a WHERE {match} AND a.id>{cursor} ORDER BY a.id LIMIT {size}',
-                *params.values)
-            items = []
-            for row in rows[:limit]:
-                item = _asset(row)
-                payload = row['payload'] or {}
-                item['fields'] = {key: payload[key] for key in (
-                    'method', 'port', 'status_code', 'title', 'ip', 'icp', 'protocol'
-                ) if key in payload and isinstance(payload[key], (str, int))}
-                if item['company_id'] is not None:
-                    item['company_id'] = str(item['company_id'])
-                if task_id is not None:
-                    target = targets[row['id']]
-                    item.update(in_scope=target['in_scope'], tested=target['tested'])
-                items.append(item)
-            return {'assets': items, 'counts': counts, 'total': total,
-                    'next_after_id': items[-1]['id'] if len(rows) > limit else None}
-
-    async def asset_neighbors(self, asset_id, task_id=None, *, direction='children', after_id=0, limit=100):
-        validate_id(asset_id, 'asset_id'); _nonnegative(after_id, 'after_id'); _limit(limit, 'limit')
-        if direction not in ('children', 'parents'): raise ValueError('direction must be children or parents')
-        async with self._snapshot(task_id) as con:
-            store = Store(_ConnectionPool(con), task_id) if task_id is not None else None
-            p = _Params(); cte = self._asset_cte(p, task_id, None, '', await store._target_assets(con) if store else None)
-            center = await con.fetchrow(cte + f' SELECT * FROM visible WHERE id=${len(p.values)+1}', *p.values, asset_id)
-            if center is None: raise GraphNotFound('asset not found in this graph')
-            source, target = ('src', 'dst') if direction == 'children' else ('dst', 'src')
-            rows = await con.fetch(cte + f' SELECT v.*,l.src,l.dst,l.rel FROM links l JOIN visible v ON v.id=l.{target} '
-                f'WHERE l.{source}=${len(p.values)+1} AND v.id>${len(p.values)+2} ORDER BY v.id LIMIT ${len(p.values)+3}', *p.values, asset_id, after_id, limit + 1)
-            policy = await Store(_ConnectionPool(con), task_id)._scope_policy(con) if task_id is not None else None
-            nodes, edges = [], []
-            for row in rows[:limit]:
-                item = dict(row)
-                edges.append({'src': str(item.pop('src')), 'dst': str(item.pop('dst')), 'rel': item.pop('rel')})
-                nodes.append(_asset(item, policy))
-            return {'task_id': str(task_id) if task_id is not None else None, 'center': _asset(center, policy), 'direction': direction,
-                    'nodes': nodes, 'edges': edges, 'has_more': len(rows) > limit,
-                    'next_after_id': str(rows[limit-1]['id']) if len(rows) > limit else None}
-
-    async def asset_tasks(self, asset_id, *, after_id=0, limit=100):
-        validate_id(asset_id, 'asset_id'); _nonnegative(after_id, 'after_id'); _limit(limit, 'limit')
-        async with self._snapshot() as con:
-            if not await con.fetchval('SELECT EXISTS(SELECT 1 FROM assets WHERE id=$1)', asset_id):
-                raise GraphNotFound('asset not found')
-            rows = await con.fetch(
-                'WITH refs AS (SELECT n.exploration_id AS id,true AS anchored,false AS scoped FROM exploration_anchors ea '
-                'JOIN exploration_nodes n ON n.id=ea.node_id WHERE ea.asset_id=$1 UNION ALL '
-                'SELECT exploration_id,false,true FROM task_scope WHERE asset_id=$1), '
-                'grouped AS (SELECT id,bool_or(anchored) AS anchored,bool_or(scoped) AS in_task_scope FROM refs GROUP BY id) '
-                'SELECT e.id,e.goal,e.status,g.anchored,g.in_task_scope FROM grouped g JOIN explorations e ON e.id=g.id '
-                'WHERE e.id>$2 AND NOT e.conversation_only ORDER BY e.id LIMIT $3', asset_id, after_id, limit + 1)
-            items = [{**dict(row), 'id': str(row['id'])} for row in rows[:limit]]
-            return {'asset_id': str(asset_id), 'tasks': items, 'has_more': len(rows) > limit,
-                    'next_after_id': str(rows[limit-1]['id']) if len(rows) > limit else None}
-
-    async def asset_references(self, task_id, asset_id, *, kind=None, after_id=0, limit=100):
-        validate_id(asset_id, 'asset_id'); _nonnegative(after_id, 'after_id'); _limit(limit, 'limit')
-        _filters(kind, NODE_KINDS, None, '')
-        async with self._snapshot(task_id) as con:
-            store = Store(_ConnectionPool(con), task_id)
-            p = _Params(); cte = self._asset_cte(p, task_id, None, '', await store._target_assets(con))
-            if not await con.fetchval(cte + f' SELECT EXISTS(SELECT 1 FROM visible WHERE id=${len(p.values)+1})', *p.values, asset_id):
-                raise GraphNotFound('asset not found in this task graph')
-            rows = await con.fetch('SELECT ' + _NODE_FIELDS + ' FROM exploration_anchors ea JOIN exploration_nodes n ON n.id=ea.node_id '
-                                   'WHERE n.exploration_id=$1 AND ea.asset_id=$2 AND ($3::text IS NULL OR n.kind=$3) AND n.id>$4 ORDER BY n.id LIMIT $5', task_id, asset_id, kind, after_id, limit + 1)
-            return {'task_id': str(task_id), 'asset_id': str(asset_id), 'nodes': [_node(r) for r in rows[:limit]],
-                    'has_more': len(rows) > limit, 'next_after_id': str(rows[limit-1]['id']) if len(rows) > limit else None}
 
     async def history(self, task_id, intent_id=None, *, after_id=0, limit=100):
         if intent_id is not None: validate_id(intent_id, 'intent_id')

@@ -45,10 +45,12 @@ class TaskChatSourceTests(unittest.IsolatedAsyncioTestCase):
         source = (await self.queue.create('source',source_task_ids=[grand]))['id']
         tid = (await self.queue.create('child',source_task_ids=[source]))['id']
         store, src, indirect = Store(self.pool,tid), Store(self.pool,source), Store(self.pool,grand)
-        si = await src.add_intent('source asset work')
-        aid = await src.insert_asset('root_domain',{'domain':'source-context.invalid'},owner_node=si)
-        await src.add_task_scope('root_domain','source-context.invalid')
-        sf = await src.record_fact(si,'saved source',detail='full original evidence',asset_ids=[aid])
+        await src.add_task_scope('url','http://source-context.invalid')
+        target = (await src.campaign_target())['id']
+        xid = (await src.add_exposure(target,'http://source-context.invalid/a',asset_type='endpoint'))['id']
+        si = await src.add_intent('source exposure work',exposure_id=xid)
+        sf = await src.record_fact(si,'saved source',detail='full original evidence')
+        await src.set_exposure_status(xid,'tested')
         self.assertEqual((await src.graph_overview())['coverage']['tested'],1)
         gf = await indirect.record_fact(0,'indirect private')
         original = (await store.graph_overview())['coverage']
@@ -58,7 +60,7 @@ class TaskChatSourceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await store.context_node(sf))['payload']['detail'],'full original evidence')
         with self.assertRaises(ValueError):await store.context_node(gf)
         self.assertEqual((await store.context_overview())['coverage'],original)
-        self.assertEqual(await self.sql('SELECT count(*) FROM task_scope WHERE exploration_id=$1',tid),0)
+        self.assertIsNone(await self.sql('SELECT asm_target_id FROM explorations WHERE id=$1',tid))  # no scope gained
         before = await self.sql('SELECT count(*) FROM explorations')
         for ids in ([source,source],[True],[source]*9,[9223372036854775808],[987654321]):
             with self.assertRaises(ValueError):await self.queue.create('invalid',source_task_ids=ids)

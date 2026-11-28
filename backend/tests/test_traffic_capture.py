@@ -422,8 +422,8 @@ class TrafficMitmTests(TrafficFixture, unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await self.store.traffic_body_bytes(int(gzip_flow['id']),'response'),compressed)
             self.assertEqual(await self.store.traffic_body_bytes(int(binary_flow['id']),'response'),binary)
             self.assertTrue(await self.store.search_evidence(body_contains='END_MARKER'))
-            rules=await self.store.task_scope_rows()
-            await self.store.remove_task_scope(int(next(r for r in rules if r['source']=='manual')['id']))
+            # Operator revokes the campaign target's scope mid-run; the proxy must refuse from now on.
+            await self.store.set_asm_target_scope((await self.store.campaign_target())['id'], [])
             try:
                 result=await client.get(url+'/blocked')
                 self.assertEqual(result.status_code,403)

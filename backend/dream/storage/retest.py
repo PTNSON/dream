@@ -20,7 +20,7 @@ def _observation(row):
             pass
     usable = normal = negative_test = False
     if isinstance(output, dict) and not output.get('error') and not output.get('blocked'):
-        if row['name'] in ('WebFetch', 'http_request', 'web_fetch'):  # new + legacy event names
+        if row['name'] in ('WebRequest', 'WebFetch', 'http_request', 'web_fetch'):  # new + legacy event names
             status = output.get('status')
             usable = type(status) is int and 100 <= status <= 599
             normal = usable and 200 <= status < 300
@@ -63,7 +63,7 @@ class RetestMixin:
             "FROM agent_events e JOIN agent_events s ON s.session_id=e.session_id "
             "AND s.run_id=e.run_id AND s.kind='tool_start' "
             "WHERE e.session_id=$1 AND e.kind='tool_end' "
-            "AND s.name IN ('WebFetch','Bash','http_request','web_fetch','run_command') ORDER BY e.id", session_id)
+            "AND s.name IN ('WebRequest','WebFetch','Bash','http_request','web_fetch','run_command') ORDER BY e.id", session_id)
         return [_observation(r) for r in rows]
 
     async def retest_observations(self, finding_id: int, session_id: int) -> list[dict]:

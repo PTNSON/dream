@@ -79,8 +79,8 @@ app.include_router(task_router)
 from .graphs import router as graph_router, not_found_handler
 from dream.graph_reader import GraphNotFound
 app.include_router(graph_router)
-from .asset_management import router as asset_management_router
-app.include_router(asset_management_router)
+from .asm import router as asm_router
+app.include_router(asm_router)
 app.add_exception_handler(GraphNotFound, not_found_handler)
 from .data import router as data_router
 from .events import router as event_router
@@ -184,7 +184,7 @@ async def dashboard(task: int | None = None) -> dict:
             task,
         )
 
-    # Reuse the engine's own overview for coverage / asset count / running workers.
+    # Reuse the engine's own overview for coverage / exposure count / running workers.
     overview = await Store(_pool, task).graph_overview()
     goal_target = _target_from_goal(trow["goal"])
 
@@ -218,7 +218,7 @@ async def dashboard(task: int | None = None) -> dict:
             "findings_total": len(findings),
             "by_severity": by_sev,
             "facts": facts_n,
-            "assets": overview.get("assets_total", 0),
+            "exposures": overview.get("attack_surface", {}).get("total", 0),
             "coverage": overview.get("coverage", {"in_scope": 0, "tested": 0, "pct": 0.0}),
             "workers_running": len(overview.get("running_intents", [])),
             "workers_total": CONFIG.workers,

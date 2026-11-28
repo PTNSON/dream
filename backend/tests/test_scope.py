@@ -1,22 +1,15 @@
 """Scope/redirect contracts. HTTP tests use MockTransport, never a target/provider."""
 from dataclasses import replace
-import os
 import tempfile
 from types import SimpleNamespace
 import unittest
-import uuid
 from unittest.mock import AsyncMock, patch
 
-import asyncpg
 import httpx
 
 from dream import main as cli
 from dream.config import CONFIG
 from dream.scope import ScopePolicy, ScopeRule
-from dream.storage import Store
-from dream.storage.assets import canonical_asset_key
-from dream.storage.db import _SCHEMA, _init_connection
-from dream.storage.migrations import migrate_asset_keys
 from dream.tools.web import _in_scope, make_http_caller
 
 
@@ -70,13 +63,14 @@ class ScopeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ScopeRule.parse(kind, value)
 
-    def test_asset_keys_preserve_path_query_and_fragment_case(self):
-        upper = {"url": "HTTP://APP.example.test:80/Admin?token=AbC#Tab", "method": "GET"}
-        equivalent = {"url": "http://app.example.test/Admin?token=AbC#Tab", "method": "get"}
-        self.assertEqual(canonical_asset_key("endpoint", upper), canonical_asset_key("endpoint", equivalent))
-        for url in ("http://app.example.test/admin?token=AbC#Tab",
-                    "http://app.example.test/Admin?token=abc#Tab", "http://app.example.test/Admin?token=AbC#tab"):
-            self.assertNotEqual(canonical_asset_key("endpoint", upper), canonical_asset_key("endpoint", {"url": url, "method": "GET"}))
+    def test_policy_rows_must_carry_typed_rules(self):
+        # The legacy asset-row fallback is gone: a row without scope_rules is refused, never reinterpreted.
+        for rows in ([{"type": "endpoint", "key": "http://x.test/|get", "payload": {"url": "http://x.test/"}}],
+                     [{"scope_rules": []}], [{"scope_rules": ["url http://x.test"]}]):
+            with self.assertRaises(ValueError):
+                ScopePolicy.from_rows(rows)
+        self.assertTrue(ScopePolicy.from_rows([{"scope_rules": [{"kind": "url", "value": "http://x.test"}]}])
+                        .allows_url("http://x.test/a"))
 
     def test_fallback_keeps_origins_and_ports_including_ipv6(self):
         self.assertEqual(cli._derive_scope_targets("strictly within http://172.17.0.1:3000."),
@@ -154,118 +148,3 @@ class WebScopeTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((await self.invoke(handler, headers={"Host": "other.example.test:3000"}))["blocked"])
         self.assertFalse(seen)
 
-
-@unittest.skipUnless(os.environ.get("DREAM_TEST_PG_DSN"), "set a dedicated DREAM_TEST_PG_DSN")
-class ScopePostgresTests(unittest.IsolatedAsyncioTestCase):
-    async def asyncSetUp(self):
-        self.schema = "dream_scope_test_" + uuid.uuid4().hex
-        self.admin = await asyncpg.connect(os.environ["DREAM_TEST_PG_DSN"])
-        self.addAsyncCleanup(self.admin.close)
-        await self.admin.execute(f'CREATE SCHEMA "{self.schema}"')
-        self.addAsyncCleanup(self.admin.execute, f'DROP SCHEMA "{self.schema}" CASCADE')
-        self.pool = await asyncpg.create_pool(os.environ["DREAM_TEST_PG_DSN"], init=_init_connection,
-                                           min_size=1, max_size=3,
-                                           server_settings={"search_path": f'"{self.schema}", pg_catalog'})
-        self.addAsyncCleanup(self.pool.close)
-        async with self.pool.acquire() as con:
-            await con.execute(_SCHEMA)
-        self.store = await Store.create_task(self.pool, "scope regression")
-
-    async def test_url_and_network_scope_use_same_rules_for_http_and_coverage(self):
-        await self.store.add_task_scope("url", "http://app.example.test:3000")
-        intent = await self.store.add_intent("bounded task")
-        ids = [await self.store.insert_asset("endpoint", {"url": url}, intent) for url in (
-            "http://app.example.test:3000/Admin", "http://app.example.test:3001/Admin",
-            "http://sub.app.example.test:3000/Admin", "https://app.example.test:3000/Admin")]
-        await self.store.record_fact(intent, "one bounded result", asset_ids=ids)
-        self.assertEqual((await self.store.graph_overview())["coverage"], {"in_scope": 5, "tested": 4, "pct": 80.0})
-        await self.store.add_task_scope("cidr", "192.0.2.7/24")
-        await self.store.insert_asset("endpoint", {"url": "http://192.0.2.8:8080/x"}, intent)
-        await self.store.insert_asset("endpoint", {"url": "http://192.0.3.8:8080/x"}, intent)
-        self.assertEqual((await self.store.graph_overview())["coverage"], {"in_scope": 10, "tested": 4, "pct": 40.0})
-        self.assertTrue((await self.store.scope_policy()).allows_url("http://192.0.2.8:8080/x"))
-
-    async def test_typed_rules_are_task_local_and_union_on_same_asset(self):
-        await self.store.add_task_scope("url", "http://app.example.test:3000", "task one")
-        other = await Store.create_task(self.pool, "other scope")
-        await other.add_task_scope("host_port", "app.example.test:3000", "task two")
-        await other.insert_asset("service", {"url": "http://app.example.test:3000", "scope_kind": "root_domain"}, None)
-        self.assertFalse((await self.store.scope_policy()).allows_url("https://app.example.test:3000/"))
-        self.assertTrue((await other.scope_policy()).allows_url("https://app.example.test:3000/"))
-        await self.store.add_task_scope("host_port", "app.example.test:3000")
-        self.assertTrue((await self.store.scope_policy()).allows_url("https://app.example.test:3000/"))
-        async with self.pool.acquire() as con:
-            before = await con.fetchval("SELECT count(*) FROM assets")
-        with self.assertRaises(ValueError):
-            await self.store.add_task_scope("subdomain", "http://app.example.test:3000")
-        async with self.pool.acquire() as con:
-            self.assertEqual(await con.fetchval("SELECT count(*) FROM assets"), before)
-
-    async def test_case_distinct_assets_and_legacy_key_migration_preserve_ids_and_anchors(self):
-        await self.store.add_task_scope("root_domain", "example.test")
-        intent = await self.store.add_intent("old observations")
-        async with self.pool.acquire() as con:
-            old_id = await con.fetchval("INSERT INTO assets(type,key,payload) VALUES('endpoint',$1,$2) RETURNING id",
-                                        "http://example.test/admin|get", {"url": "http://example.test/Admin", "method": "GET"})
-            await self.store._anchor(con, intent, old_id)
-            await migrate_asset_keys(con)
-            await migrate_asset_keys(con)
-            self.assertEqual(await con.fetchval("SELECT key FROM assets WHERE id=$1", old_id), "http://example.test/Admin|get")
-            self.assertEqual(await con.fetchval("SELECT asset_id FROM exploration_anchors WHERE node_id=$1", intent), old_id)
-        upper = await self.store.insert_asset("endpoint", {"url": "http://EXAMPLE.test/Admin", "method": "get"}, intent)
-        lower = await self.store.insert_asset("endpoint", {"url": "http://example.test/admin", "method": "GET"}, intent)
-        self.assertEqual(upper, old_id)
-        self.assertNotEqual(lower, upper)
-        await self.store.record_fact(intent, "only upper path observed", asset_ids=[upper])
-        self.assertEqual((await self.store.graph_overview())["coverage"], {"in_scope": 5, "tested": 1, "pct": 20.0})
-
-    async def test_ambiguous_legacy_keys_are_not_merged_or_reassigned(self):
-        intent = await self.store.add_intent("legacy duplicates")
-        async with self.pool.acquire() as con:
-            canonical = await con.fetchval("INSERT INTO assets(type,key,payload) VALUES('endpoint',$1,$2) RETURNING id",
-                                          "http://example.test/Admin|get", {"url": "http://example.test/Admin", "method": "GET"})
-            duplicate = await con.fetchval("INSERT INTO assets(type,key,payload) VALUES('endpoint',$1,$2) RETURNING id",
-                                          "http://example.test/admin|get", {"url": "http://example.test/Admin", "method": "GET"})
-            await self.store._anchor(con, intent, duplicate)
-            await migrate_asset_keys(con)
-            self.assertEqual(await con.fetchval("SELECT key FROM assets WHERE id=$1", duplicate), f"legacy-asset:{duplicate}")
-            self.assertEqual(await con.fetchval("SELECT asset_id FROM exploration_anchors WHERE node_id=$1", intent), duplicate)
-            await migrate_asset_keys(con)
-        lower = await self.store.insert_asset("endpoint", {"url": "http://example.test/admin", "method": "GET"}, None)
-        self.assertNotIn(lower, (canonical, duplicate))
-
-    async def test_migration_failure_rolls_back_temporary_keys(self):
-        async with self.pool.acquire() as con:
-            aid = await con.fetchval("INSERT INTO assets(type,key,payload) VALUES('endpoint',$1,$2) RETURNING id",
-                                     "http://example.test/admin|", {"url": "http://example.test/Admin"})
-
-            class FailFinalWrite:
-                def __getattr__(self, name):
-                    return getattr(con, name)
-
-                async def execute(self, query, *args):
-                    if query.startswith("UPDATE assets SET key=") and not args[1].startswith("migration-asset:"):
-                        raise RuntimeError("simulated final-key write failure")
-                    return await con.execute(query, *args)
-
-            with self.assertRaisesRegex(RuntimeError, "simulated"):
-                await migrate_asset_keys(FailFinalWrite())
-            self.assertEqual(await con.fetchval("SELECT key FROM assets WHERE id=$1", aid), "http://example.test/admin|")
-            self.assertEqual(await con.fetchval("SELECT count(*) FROM assets WHERE key LIKE 'migration-asset:%'"), 0)
-            await migrate_asset_keys(con)
-            self.assertEqual(await con.fetchval("SELECT key FROM assets WHERE id=$1", aid), "http://example.test/Admin|")
-
-    async def test_schema_upgrade_and_legacy_scope_are_idempotent(self):
-        async with self.pool.acquire() as con:
-            await con.execute("ALTER TABLE task_scope DROP COLUMN scope_rules")
-            aid = await self.store._ensure_asset(con, "subdomain", {"domain": "app.example.test"})
-            await con.execute("INSERT INTO task_scope(exploration_id,asset_id) VALUES($1,$2)", self.store.exp_id, aid)
-            await con.execute(_SCHEMA)
-            await con.execute(_SCHEMA)
-        p = await self.store.scope_policy()
-        self.assertTrue(p.allows_url("http://app.example.test:3000/"))
-        self.assertFalse(p.allows_url("http://child.app.example.test:3000/"))
-        async with self.pool.acquire() as con:
-            await con.execute("UPDATE task_scope SET scope_rules='[]'::jsonb WHERE exploration_id=$1", self.store.exp_id)
-        with self.assertRaises(ValueError):
-            await self.store.scope_policy()
