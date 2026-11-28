@@ -104,8 +104,8 @@ async def delete_target(target_id: int, request: Request):
 
 
 @router.get('/targets/{target_id}/summary')
-async def summary(target_id: int, request: Request):
-    return await reader(request).summary(target_id)
+async def summary(target_id: int, request: Request, task_id: int | None = Query(None, gt=0)):
+    return await reader(request).summary(target_id, task_id=task_id)
 
 
 @router.get('/targets/{target_id}/snapshots')

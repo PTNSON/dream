@@ -43,9 +43,13 @@ class AsmReader:
             raise GraphNotFound("target not found")
         return _out(row)
 
-    async def summary(self, target_id: int) -> dict:
-        """The four KPIs. An endpoint seen by several campaigns counts once."""
+    async def summary(self, target_id: int, task_id: int | None = None) -> dict:
+        """The four KPIs, plus the campaigns that own surface here (for the per-task filter).
+        task_id scopes the exposure KPIs to one campaign; an endpoint seen by several counts once.
+        new_drifts stays target-wide: a drift is a property of the target's scan, not a campaign."""
         await self.target(target_id)
+        if task_id is not None:
+            validate_id(task_id, "task_id")
         async with self.pool.acquire() as con:
             row = await con.fetchrow(f"""
                 SELECT count(DISTINCT (identifier, method)) FILTER (WHERE test_status<>'ignored') AS exposed,
@@ -53,13 +57,20 @@ class AsmReader:
                                                                AND exposure_score>={HIGH_RISK}) AS high_risk,
                   count(DISTINCT (identifier, method)) FILTER (WHERE test_status='exploited') AS exploited,
                   COALESCE(sum(findings_count), 0) AS findings_linked
-                FROM asm_exposures WHERE target_id=$1""", target_id)
+                FROM asm_exposures WHERE target_id=$1 AND ($2::bigint IS NULL OR exploration_id=$2)""",
+                target_id, task_id)
             new_drifts = await con.fetchval(
                 "SELECT count(*) FROM asm_drifts WHERE target_id=$1 AND change='added' AND snapshot_id="
                 "(SELECT max(id) FROM asm_snapshots WHERE target_id=$1 AND status IN ('completed','partial'))",
                 target_id)
+            camps = await con.fetch(
+                "SELECT DISTINCT x.exploration_id, e.goal FROM asm_exposures x "
+                "LEFT JOIN explorations e ON e.id=x.exploration_id "
+                "WHERE x.target_id=$1 AND x.exploration_id IS NOT NULL "
+                "ORDER BY x.exploration_id DESC", target_id)
         return {"exposed_endpoints": row["exposed"], "high_risk": row["high_risk"], "exploited": row["exploited"],
-                "findings_linked": row["findings_linked"], "new_drifts": new_drifts, "high_risk_threshold": HIGH_RISK}
+                "findings_linked": row["findings_linked"], "new_drifts": new_drifts, "high_risk_threshold": HIGH_RISK,
+                "campaigns": [{"id": str(r["exploration_id"]), "goal": r["goal"]} for r in camps]}
 
     async def exposures(self, target_id: int, *, task_id: int | None = None, test_status: str | None = None,
                         asset_type: str | None = None, min_score: int = 0, tech: str | None = None,
@@ -93,7 +104,15 @@ class AsmReader:
             techs = [r["t"] for r in await con.fetch(
                 "SELECT DISTINCT jsonb_array_elements_text(tech_stack) AS t FROM asm_exposures "
                 "WHERE target_id=$1 ORDER BY 1", target_id)]
-        return {"exposures": [_out(r) for r in rows], "total": total, "tech": techs}
+            # Campaigns that own surface on this target, for the per-task filter. Target-wide
+            # (not narrowed by the active filters), like the tech list above.
+            camps = await con.fetch(
+                "SELECT DISTINCT x.exploration_id, e.goal FROM asm_exposures x "
+                "LEFT JOIN explorations e ON e.id=x.exploration_id "
+                "WHERE x.target_id=$1 AND x.exploration_id IS NOT NULL "
+                "ORDER BY x.exploration_id DESC", target_id)
+        return {"exposures": [_out(r) for r in rows], "total": total, "tech": techs,
+                "campaigns": [{"id": str(r["exploration_id"]), "goal": r["goal"]} for r in camps]}
 
     async def snapshots(self, target_id: int, limit: int = 20) -> list[dict]:
         await self.target(target_id)

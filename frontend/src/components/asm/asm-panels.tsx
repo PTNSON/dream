@@ -27,8 +27,9 @@ function Score({ value, threshold }: { value: number; threshold: number }) {
   );
 }
 
-export function ExposureTable({ targetId, threshold, version, onChanged }: {
+export function ExposureTable({ targetId, taskId, threshold, version, onChanged }: {
   targetId: string;
+  taskId: string;
   threshold: number;
   version: number;
   onChanged: () => void;
@@ -44,14 +45,14 @@ export function ExposureTable({ targetId, threshold, version, onChanged }: {
     const t = window.setTimeout(() => setFilters((f) => (f.q === query ? f : { ...f, q: query })), 300);
     return () => window.clearTimeout(t);
   }, [query]);
-  useEffect(() => setOffset(0), [filters, targetId]);
+  useEffect(() => setOffset(0), [filters, targetId, taskId]);
   useEffect(() => {
     const controller = new AbortController();
-    systemRequest<ExposurePage>(`asm/exposures?${exposureQuery(targetId, filters, PAGE_SIZE, offset)}`, { signal: controller.signal })
+    systemRequest<ExposurePage>(`asm/exposures?${exposureQuery(targetId, taskId, filters, PAGE_SIZE, offset)}`, { signal: controller.signal })
       .then((p) => { setPage(p); setError(null); })
       .catch((e) => { if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "Could not load exposures."); });
     return () => controller.abort();
-  }, [targetId, filters, offset, version]);
+  }, [targetId, taskId, filters, offset, version]);
 
   const set = (patch: Partial<ExposureFilters>) => setFilters((f) => ({ ...f, ...patch }));
   async function toggleIgnore(x: Exposure) {

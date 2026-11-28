@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Bug, Crosshair, GitCompareArrows, Pencil, Play, Plus, Radar, ShieldAlert, Trash2 } from "lucide-react";
 import { Button, Card, Confirm, Dialog, Empty, ErrorText, Field, Input, Metric, Notice, Select, StatusPill, Textarea } from "@/components/ui";
 import { systemRequest } from "@/lib/system-client";
-import { formatScopeRules, parseScopeRules, type Profile, type Snapshot, type Summary, type Target } from "@/lib/asm";
+import { campaignLabel, formatScopeRules, parseScopeRules, type Profile, type Snapshot, type Summary, type Target } from "@/lib/asm";
 import { cn } from "@/lib/utils";
 import { ExposureTable, SnapshotDiff } from "./asm-panels";
 
@@ -16,6 +16,7 @@ type TargetForm = { id?: string; name: string; base_url: string; profile: string
 export function AsmPage() {
   const [targets, setTargets] = useState<Target[] | null>(null);
   const [targetId, setTargetId] = useState("");
+  const [taskId, setTaskId] = useState(""); // "" = all tasks; scopes the KPIs and the exposure table
   const [summary, setSummary] = useState<Summary | null>(null);
   const [snapshots, setSnapshots] = useState<Snapshot[]>([]);
   const [profiles, setProfiles] = useState<Profile[]>([]);
@@ -42,17 +43,18 @@ export function AsmPage() {
       .catch((e) => { if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "Could not load targets."); });
     return () => controller.abort();
   }, [version]);
+  useEffect(() => setTaskId(""), [targetId]); // a different target has its own tasks
   useEffect(() => {
     if (!targetId) return;
     const controller = new AbortController();
     Promise.all([
-      systemRequest<Summary>(`asm/targets/${targetId}/summary`, { signal: controller.signal }),
+      systemRequest<Summary>(`asm/targets/${targetId}/summary${taskId ? `?task_id=${taskId}` : ""}`, { signal: controller.signal }),
       systemRequest<Snapshot[]>(`asm/targets/${targetId}/snapshots`, { signal: controller.signal }),
     ])
       .then(([s, snaps]) => { setSummary(s); setSnapshots(snaps); setError(null); })
       .catch((e) => { if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "Could not load the surface."); });
     return () => controller.abort();
-  }, [targetId, version]);
+  }, [targetId, taskId, version]);
 
   async function startScan() {
     if (!target) return;
@@ -143,6 +145,13 @@ export function AsmPage() {
             </Button>
           </div>
         </div>
+        {target && summary && summary.campaigns.length > 0 && (
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <span className="text-xs text-muted-foreground">Filter by task:</span>
+            <Select aria-label="Filter by task" className="max-w-[320px]" value={taskId} onChange={(e) => setTaskId(e.target.value)}
+              options={[{ value: "", label: "All tasks" }, ...summary.campaigns.map((c) => ({ value: c.id, label: campaignLabel(c) }))]} />
+          </div>
+        )}
         {target && (
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
             <span>Scope: {revoked ? <span className="font-medium text-red-700">revoked — all requests refused</span> : target.scope_rules.map((r) => `${r.kind} ${r.value}`).join(", ")}</span>
@@ -176,7 +185,7 @@ export function AsmPage() {
                 ))}
               </div>
               {tab === "exposures"
-                ? <ExposureTable targetId={target.id} threshold={threshold} version={version} onChanged={refresh} />
+                ? <ExposureTable targetId={target.id} taskId={taskId} threshold={threshold} version={version} onChanged={refresh} />
                 : <SnapshotDiff targetId={target.id} snapshots={snapshots} />}
             </Card>
           </>

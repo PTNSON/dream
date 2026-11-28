@@ -47,7 +47,8 @@ export type Exposure = {
   test_status: TestStatus;
   findings_count: number;
 };
-export type ExposurePage = { exposures: Exposure[]; total: number; tech: string[] };
+export type ExposureCampaign = { id: string; goal: string | null };
+export type ExposurePage = { exposures: Exposure[]; total: number; tech: string[]; campaigns: ExposureCampaign[] };
 export type Summary = {
   exposed_endpoints: number;
   high_risk: number;
@@ -55,6 +56,7 @@ export type Summary = {
   findings_linked: number;
   new_drifts: number;
   high_risk_threshold: number;
+  campaigns: ExposureCampaign[];
 };
 export type Drift = { id: string; identifier: string; method: string; change: "added" | "removed" | "changed"; detail: Record<string, number> };
 export type Profile = { key: string; name: string; description: string; probe_discovered: boolean; probes: number };
@@ -71,14 +73,21 @@ export function riskBand(score: number, highThreshold = 70): "high" | "medium" |
   return score >= 40 ? "medium" : "low";
 }
 
-export function exposureQuery(targetId: string, f: ExposureFilters, limit: number, offset: number): string {
+export function exposureQuery(targetId: string, taskId: string, f: ExposureFilters, limit: number, offset: number): string {
   const p = new URLSearchParams({ target_id: targetId, limit: String(limit), offset: String(offset) });
+  if (taskId) p.set("task_id", taskId);
   if (f.q.trim()) p.set("q", f.q.trim());
   if (f.testStatus) p.set("test_status", f.testStatus);
   if (f.assetType) p.set("asset_type", f.assetType);
   if (f.tech) p.set("tech", f.tech);
   if (f.minScore > 0) p.set("min_score", String(f.minScore));
   return p.toString();
+}
+
+/** Short label for a campaign in the task filter: "#id · goal" (goal truncated). */
+export function campaignLabel(c: ExposureCampaign): string {
+  if (!c.goal) return `#${c.id}`;
+  return `#${c.id} · ${c.goal.length > 48 ? c.goal.slice(0, 48) + "…" : c.goal}`;
 }
 
 /** Drifts grouped for the Snapshot Diff tab, each group sorted riskiest first. */
