@@ -48,7 +48,40 @@ the first classification wins. URLs are built by concatenating onto the target o
 string like `host:8080/x` can never move an exposure to another host.
 
 Profiles (YAML, `asm/scan_profiles/`): `quick-web-surface` (default; runs at campaign start)
-and `full-api-tech-recon` (more bundles/probes, probes discovered routes).
+and `full-api-tech-recon` (more bundles/probes, probes discovered routes, light vuln scan).
+
+**OpenAPI** (`asm/openapi.py`, profile `openapi: true`): each found `api_doc` is read as a spec
+(the URL itself, `/swagger.json`, `/openapi.json`, or the `swaggerDoc` embedded in
+`/swagger-ui-init.js` — Juice Shop's form). Every (path, method) becomes an exposure with its
+path/query/body parameter names; `auth_required` is true when security applies, else unknown. A
+`servers`/`basePath` on another origin keeps only its path: operations are rebased onto the
+target, never followed. Items are keyed by (identifier, method).
+
+**Passive header analysis** (`asm/headers.py`, no extra requests) on every fetched response:
+`missing_csp`, `missing_xfo` (HTML), `missing_hsts` (https), cookie flags (`HttpOnly`, `Secure`
+on https, `SameSite`), `cors_wildcard`, `cors_reflect_credentials` (a foreign origin allowed with
+credentials), `verbose_error` (stack trace on 5xx). WAF/CDN fingerprints from headers/cookies go
+into `tech_stack` as `WAF:<name>`. Stored as `hygiene` on the exposure.
+
+**Light vulnerability scan** (`asm/vulnscan.py`, profile `vuln_scan:` — full profile only):
+`nuclei`, `dalfox`, `crlfuzz` (already in the backend image; a missing binary is a skip). Every
+tool gets Dream's **scoped recording proxy** via its proxy flag and the proxy env vars; the proxy
+refuses out-of-scope requests, and with no proxy (`DREAM_PROXY=0`) the step is skipped. Manual
+and scheduled scans start a short-lived proxy for the step (one at a time per process); campaign
+pre-scans start theirs before the engine's own proxy. Inputs: the `top_n` riskiest exposures;
+dalfox only on GET exposures with parameters; crlfuzz on the root. `rate_limit` and a wall-clock
+`budget_seconds` (default 240 s; tools are killed at expiry, the snapshot becomes `partial`).
+Nuclei runs only the templates in `asm/nuclei_templates/` (`root/` against the origin, `dast/`
+fuzzing parameters) with `-duc -ni`: no template download, no interactsh. Hits outside the
+target origin are dropped. Results are **unconfirmed candidates** stored as `signals`
+`[{tool,id,name,severity,matched_url}]`, never findings; a hit on unseen in-origin surface creates
+its exposure. On Juice Shop the bundled set flags `/ftp`, `/encryptionkeys`, `/support/logs`
+listings, `/metrics`, the Swagger UI and an SQL error in `/rest/products/search?q=`.
+
+**Periodic scans** (`asm/schedule.py`): `asm_targets.scan_interval_minutes` (30–10080, NULL = off)
+and `next_scan_at`. An API-lifespan loop wakes every 60 s and claims due targets with one
+`UPDATE … RETURNING` (`FOR UPDATE SKIP LOCKED`), so concurrent API processes never double-scan,
+then starts the same manual scan as `POST /scans`. A failed scan keeps its schedule.
 
 ## Identity and score (`asm/scoring.py`)
 
@@ -60,7 +93,11 @@ resets `test_status`, `findings_count` or `source`.
 
 `exposure_score` = min(100, sum of): asset type (exposed file 40, API doc 30, API route 20, auth
 surface 20, endpoint 10, JS route 10, static asset 5) + unauthenticated 30 + sensitive path word
-15 + 2 per input parameter (max 10). `risk_factors` lists each contribution. Defaults; retune here.
+15 + 2 per input parameter (max 10) + header hygiene (5 each; cookie flags max 10;
+`cors_reflect_credentials` 20, `verbose_error` 10; hygiene total max 20) + scanner signals
+(critical/high 25, medium 15, low/info 5; max 30). `risk_factors` lists each contribution
+(`signal:<tool>:<id>:<severity>` for candidates — the planner prompt tells agents to verify those
+first). Defaults; retune here.
 
 ## Closed loop (planner ⇄ worker)
 
@@ -86,15 +123,18 @@ Campaign `coverage {in_scope, tested, pct}` = exposures not ignored / tested or 
 `GET /profiles` · `GET|POST /targets` · `GET|PUT|DELETE /targets/{id}` (PUT `scope_rules: []`
 revokes; DELETE refused while campaigns use the target) · `GET /targets/{id}/summary` (KPIs) ·
 `GET /targets/{id}/snapshots` · `GET /targets/{id}/drifts?snapshot_id=` · `POST /targets/{id}/scans`
-(background manual scan; poll snapshots) · `GET /exposures?target_id=&task_id=&test_status=&asset_type=&min_score=&tech=&q=&limit=&offset=`
+(background manual scan; poll snapshots) · PUT `scan_interval_minutes` (0 = off) schedules scans ·
+`GET /exposures?target_id=&task_id=&test_status=&asset_type=&min_score=&tech=&q=&has_signal=&limit=&offset=`
 · `PATCH /exposures/{id}` (`ignored` | `untested`). Findings API filters by `exposure_id`.
 
 ## UI
 
-**Attack Surface (ASM)** (`/asm`): target picker, scan/edit/delete, four KPIs (exposed endpoints,
-high-risk ≥ 70, exploited / findings linked, new drifts), filterable exposure table with
-ignore/restore, Snapshot Diff tab. Navigation: Campaigns, Attack Surface (ASM), HTTP Evidence,
-RoE Policy; a campaign shows its Exploitation Graph (no coverage tab).
+**Attack Surface** (`/asm`): target picker, scan/edit/delete, scan schedule (off / 1 h / 6 h /
+24 h / 7 d) with next scan time, four KPIs (exposed endpoints, high-risk ≥ 70, exploited /
+findings linked, new drifts), filterable exposure table (real methods, Signals column with worst
+severity and a tooltip, "Has scanner signal" filter, risk-factor tooltip) with ignore/restore,
+Snapshot Diff tab. Navigation: Tasks, Attack Surface, Traffic, Guard; a task shows its
+Exploitation Graph (no coverage tab).
 
 ## Known limits
 

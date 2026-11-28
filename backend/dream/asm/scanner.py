@@ -21,6 +21,8 @@ from urllib.parse import urljoin
 
 from ..config import CONFIG
 from ..scope import origin
+from . import openapi
+from .headers import hygiene_factors, waf_names
 from .profiles import ScanProfile
 from .scoring import normalize_identifier
 
@@ -31,6 +33,12 @@ AUTH_PATH = re.compile(r"(login|logout|register|signup|sign-up|password|reset|oa
 API_PATH = re.compile(r"/(api|rest|graphql|v\d+)(/|$)", re.I)
 PATH_PARAM = re.compile(r"\{(\w+)\}|\$\{(\w+)\}|/:(\w+)")
 SCRIPT_SRC = re.compile(r'<script[^>]+src="([^"]+)"', re.I)
+# A quoted relative route built with a query string: `/rest/user/x?email=`, "./redirect?to=" or
+# `${this.hostServer}/rest/products/search?q=${t}` (a host expression in front is allowed; a
+# protocol-relative "//other.host/..." is not). The parameter names are what DAST/XSS tools need.
+QUERY_ROUTE = re.compile(r"""["'`](?:\$\{[\w.]{1,60}\})?\.?(/(?!/)[\w/.-]*)\?"""
+                         r"""([A-Za-z_][\w.]*=[^"'`&]*(?:&[A-Za-z_][\w.]*=[^"'`&]*)*)""")
+QUERY_NAME = re.compile(r"(?:^|&)([A-Za-z_][\w.]*)=")
 TECH_HEADERS = ("server", "x-powered-by", "x-aspnet-version", "x-generator")
 # Served-markup markers: e.g. Angular adds ng-version only at runtime, but its root tag is in index.html.
 HTML_TECH = (("ng-version", "Angular"), ("<app-root", "Angular"), ("data-reactroot", "React"), ("__NEXT_DATA__", "Next.js"),
@@ -73,7 +81,7 @@ def _classify(path: str) -> str:
 
 @dataclass
 class ScanResult:
-    items: list[dict] = field(default_factory=list)   # {url, asset_type, params, tech_stack, auth_required}
+    items: list[dict] = field(default_factory=list)   # {url, method, asset_type, params, tech_stack, auth_required, hygiene}
     requests: int = 0
     errors: list[str] = field(default_factory=list)
     truncated: bool = False                           # stopped at the profile's max_requests
@@ -106,24 +114,28 @@ class _Scan:
             return True
         return 200 <= status < 300 and _digest(response.get("body")) != self.soft404
 
-    def add(self, path: str, asset_type: str, response: dict | None = None) -> None:
+    def add(self, path: str, asset_type: str, response: dict | None = None, *, method: str = "GET",
+            params=(), auth_required: bool | None = None) -> None:
         # Concatenate, never urljoin: "host:8080/x" from a JS string would parse as a scheme
         # and move the exposure to another host.
         url = self.base + "/" + path.lstrip("/")
         try:  # key by the stored identity, so "/" and "//" from JS stay one item; first type wins
-            key = normalize_identifier(url)
+            key = (normalize_identifier(url), method)
         except ValueError:
             return
         item = self.items.setdefault(key, {
-            "url": url, "asset_type": asset_type,
-            "params": sorted({p for groups in PATH_PARAM.findall(path) for p in groups if p}),
-            "tech_stack": set(), "auth_required": None})
+            "url": url, "method": method, "asset_type": asset_type, "params": set(),
+            "tech_stack": set(), "auth_required": None, "hygiene": set()})
+        item["params"] |= {p for groups in PATH_PARAM.findall(path) for p in groups if p} | set(params)
+        if auth_required is not None:
+            item["auth_required"] = auth_required
         if response is not None:
             self.observe(item, response)
 
     @staticmethod
     def observe(item: dict, response: dict) -> None:
-        item["tech_stack"] |= _tech(response)
+        item["tech_stack"] |= _tech(response) | waf_names(response)
+        item["hygiene"] |= set(hygiene_factors(item["url"], response))
         status = response.get("status") or 0
         item["auth_required"] = True if status in (401, 403) else (False if 200 <= status < 300 else None)
 
@@ -131,7 +143,7 @@ class _Scan:
         entry = await self.get(self.base + "/")
         if entry is None:
             return self.result
-        self.site_tech = _tech(entry)
+        self.site_tech = _tech(entry) | waf_names(entry)
         fallback = await self.get(f"{self.base}/{uuid.uuid4().hex}")
         if fallback is not None and 200 <= (fallback.get("status") or 0) < 300:
             self.soft404 = _digest(fallback.get("body"))
@@ -143,10 +155,29 @@ class _Scan:
             response = await self.get(self.base + probe.path)
             if response is not None and self.found(response):
                 self.add(probe.path, probe.asset_type, response)
+        if self.profile.openapi:
+            await self.read_api_docs()
         for item in self.items.values():
-            item["tech_stack"] = sorted(item["tech_stack"] | self.site_tech)
+            item.update(tech_stack=sorted(item["tech_stack"] | self.site_tech),
+                        params=sorted(item["params"]), hygiene=sorted(item["hygiene"]))
             self.result.items.append(item)
         return self.result
+
+    async def read_api_docs(self) -> None:
+        """Expand each found API doc into its documented operations (path + method + params)."""
+        docs = [item["url"] for item in self.items.values() if item["asset_type"] == "api_doc"]
+        for doc_url in docs:
+            for url in openapi.candidate_urls(doc_url):
+                response = await self.get(url)
+                if response is None or not self.found(response):
+                    continue
+                spec = openapi.load_document(response.get("body"))
+                if spec is None:
+                    continue
+                for op in openapi.operations(spec):
+                    self.add(op["path"], "auth_surface" if AUTH_PATH.search(op["path"]) else "api_route",
+                             method=op["method"], params=op["params"], auth_required=op["auth_required"])
+                break  # one spec per doc URL
 
     async def mine_js(self, html: str) -> None:
         if not self.profile.js_max_files:
@@ -172,6 +203,9 @@ class _Scan:
             api, other = harvest.extract_endpoints(text)
             for path in api | other | harvest.extract_routes(text):
                 self.add(path, _classify(path))
+            for path, query in QUERY_ROUTE.findall(text):
+                if len(path) > 1:
+                    self.add(path, _classify(path), params=QUERY_NAME.findall(query))
 
     async def probe_discovered(self) -> None:
         for key, item in list(self.items.items()):

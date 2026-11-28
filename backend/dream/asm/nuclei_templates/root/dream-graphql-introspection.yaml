@@ -1,0 +1,23 @@
+id: dream-graphql-introspection
+
+info:
+  name: GraphQL introspection enabled
+  author: dream
+  severity: medium
+  tags: graphql,misconfig
+
+http:
+  - method: POST
+    path:
+      - "{{RootURL}}/graphql"
+      - "{{RootURL}}/api/graphql"
+    headers:
+      Content-Type: application/json
+    body: '{"query":"query{__schema{queryType{name}}}"}'
+    stop-at-first-match: true
+    matchers-condition: and
+    matchers:
+      - type: status
+        status: [200]
+      - type: word
+        words: ["__schema", "queryType"]

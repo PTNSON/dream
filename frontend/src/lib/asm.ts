@@ -29,12 +29,18 @@ export type Target = {
   high_risk?: number;
   campaigns?: number;
   last_snapshot?: Pick<Snapshot, "id" | "status" | "profile" | "finished_at"> | null;
+  scan_interval_minutes?: number | null;
+  next_scan_at?: string | null;
 };
+/** An unconfirmed scanner candidate (nuclei/dalfox/crlfuzz); agents verify before it becomes a finding. */
+export type Signal = { tool: string; id: string; name: string; severity: string; matched_url: string };
 export type Exposure = {
   id: string;
   target_id: string;
   exploration_id: string | null;
   campaign_goal: string | null;
+  /** Every task that has this endpoint ("All tasks" merges them into one row). */
+  task_ids: string[];
   identifier: string;
   method: string;
   asset_type: AssetType;
@@ -46,8 +52,10 @@ export type Exposure = {
   source: "asm_prescan" | "agent_runtime";
   test_status: TestStatus;
   findings_count: number;
+  hygiene?: string[];
+  signals?: Signal[];
 };
-export type ExposurePage = { exposures: Exposure[]; total: number; tech: string[] };
+export type ExposurePage = { exposures: Exposure[]; total: number; tech: string[]; tasks?: { id: string; goal: string }[] };
 export type Summary = {
   exposed_endpoints: number;
   high_risk: number;
@@ -58,7 +66,22 @@ export type Summary = {
 };
 export type Drift = { id: string; identifier: string; method: string; change: "added" | "removed" | "changed"; detail: Record<string, number> };
 export type Profile = { key: string; name: string; description: string; probe_discovered: boolean; probes: number };
-export type ExposureFilters = { q: string; testStatus: string; assetType: string; tech: string; minScore: number };
+export type ExposureFilters = { q: string; testStatus: string; assetType: string; tech: string; taskId: string; minScore: number; hasSignal: boolean };
+
+/** Periodic scan choices (minutes); 0 = off. Backend accepts 30..10080. */
+export const SCAN_INTERVALS = [
+  { value: 0, label: "No schedule" }, { value: 60, label: "Every hour" }, { value: 360, label: "Every 6 hours" },
+  { value: 1440, label: "Every day" }, { value: 10080, label: "Every week" },
+] as const;
+
+const SEVERITY_RANK = ["critical", "high", "medium", "low", "info"];
+
+/** The most severe signal level, or null when there are none. */
+export function worstSeverity(signals: Signal[] | undefined): string | null {
+  const ranked = (signals ?? []).map((s) => s.severity).filter((s) => SEVERITY_RANK.includes(s))
+    .sort((a, b) => SEVERITY_RANK.indexOf(a) - SEVERITY_RANK.indexOf(b));
+  return ranked[0] ?? (signals?.length ? "info" : null);
+}
 
 export const ASSET_TYPE_LABELS: Record<AssetType, string> = {
   endpoint: "Endpoint", api_route: "API route", js_route: "JS route", api_doc: "API doc",
@@ -77,7 +100,9 @@ export function exposureQuery(targetId: string, f: ExposureFilters, limit: numbe
   if (f.testStatus) p.set("test_status", f.testStatus);
   if (f.assetType) p.set("asset_type", f.assetType);
   if (f.tech) p.set("tech", f.tech);
+  if (f.taskId) p.set("task_id", f.taskId);
   if (f.minScore > 0) p.set("min_score", String(f.minScore));
+  if (f.hasSignal) p.set("has_signal", "true");
   return p.toString();
 }
 
@@ -115,4 +140,38 @@ export function displayPath(identifier: string): string {
   } catch {
     return identifier;
   }
+}
+
+export function capitalize(text: string): string {
+  return text ? text[0].toUpperCase() + text.slice(1) : "";
+}
+
+const FACTOR_LABELS: Record<string, string> = {
+  unauthenticated: "Unauthenticated access",
+  sensitive_path: "Sensitive path keyword",
+  missing_csp: "Missing Content-Security-Policy",
+  missing_xfo: "Missing X-Frame-Options",
+  missing_hsts: "Missing Strict-Transport-Security",
+  cors_wildcard: "Open CORS (wildcard origin)",
+  cors_reflected: "Reflected CORS origin",
+  cors_credentials: "CORS allows credentials with open origin",
+  cookie_flags: "Cookie missing HttpOnly / Secure / SameSite",
+  verbose_error: "Verbose stack trace / error disclosure",
+};
+
+/** Human-readable label for a risk_factors[].factor entry. */
+export function formatRiskFactor(factor: string): string {
+  if (FACTOR_LABELS[factor]) return FACTOR_LABELS[factor];
+  if (factor.startsWith("asset_type:")) {
+    const kind = factor.slice("asset_type:".length) as AssetType;
+    return `Surface type: ${ASSET_TYPE_LABELS[kind] ?? kind.replaceAll("_", " ")}`;
+  }
+  if (factor.startsWith("signal:")) {
+    const [, tool, id, sev] = factor.split(":");
+    return `Scanner signal (${capitalize(tool ?? "scan")}: ${id ?? "hit"}${sev ? ` · ${capitalize(sev)}` : ""})`;
+  }
+  if (factor.startsWith("params:")) {
+    return `Input parameters (${factor.slice("params:".length)})`;
+  }
+  return capitalize(factor.replaceAll("_", " "));
 }

@@ -47,11 +47,7 @@ evidence (request/response or command output). Version/fingerprint-to-CVE matche
 parameters, vulnerability databases, changelogs, or code diffs are not confirmation. Never \
 substitute CVE lookup or patch comparison for triggering the issue. If suspicious but not triggered, \
 use record_fact with confidence=inferred, explain the suspicion and failure to trigger, and leave it \
-for the planner. When you report_finding, always pass a CVSS 3.1 base vector \
-(cvss_vector="CVSS:3.1/AV:/AC:/PR:/UI:/S:/C:/I:/A:") that reflects what you actually achieved this \
-run, not the worst theoretical case; severity is computed from it, and an invalid vector \
-is rejected. Judge each metric from your evidence: AV network/adjacent/local/physical, AC low/high, \
-PR none/low/high, UI none/required, S unchanged/changed, and C/I/A impact high/low/none.
+for the planner.
 
 Finding evidence binding is optional. After inspecting traffic_search/traffic_get,
 pass traffic_refs=[{traffic_id,role,note}] to report_finding in reproduction order. Roles are
@@ -69,7 +65,7 @@ note; an empty refs list does not clear existing bindings. Saving a finding and 
 is atomic; a rejected ref means the finding was not saved, so correct/omit it before retrying.
 
 When your intent carries an exposure (its payload.exposure: identifier, method, asset_type, params, \
-auth_required), that exposure is your EntryPoint: attack it first and keep your results about it. \
+auth_required), that exposure is your starting target: attack it first and keep your results about it. \
 Your facts and findings are linked to it automatically; a reported finding marks it exploited, and a \
 branch that ends without one marks it tested. Do not register the exposure you were given again.
 

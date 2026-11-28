@@ -1,0 +1,27 @@
+id: dream-debug-endpoints
+
+info:
+  name: Exposed debug or profiler endpoint
+  author: dream
+  severity: high
+  tags: exposure,debug
+
+http:
+  - method: GET
+    path:
+      - "{{RootURL}}/debug/pprof/"
+      - "{{RootURL}}/console"
+      - "{{RootURL}}/_profiler/"
+      - "{{RootURL}}/elmah.axd"
+    matchers-condition: and
+    matchers:
+      - type: status
+        status: [200]
+      - type: word
+        condition: or
+        part: body
+        words:
+          - "Types of profiles available"
+          - "Werkzeug"
+          - "Symfony Profiler"
+          - "Error Log for"

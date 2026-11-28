@@ -10,7 +10,8 @@ import logging
 from ..scope import ScopePolicy
 from ..storage import Store
 from .profiles import DEFAULT_PROFILE, load_profile
-from .scanner import Fetch, scan_surface
+from .scanner import Fetch, _classify, scan_surface
+from .vulnscan import exposure_for, vuln_scan
 
 log = logging.getLogger("dream.asm")
 
@@ -59,28 +60,72 @@ def diff_surface(previous: list[dict], current: list[dict]) -> list[dict]:
     return sorted(changes, key=lambda c: (c["change"], c["identifier"], c["method"]))
 
 
+async def add_signals(store, target_id: int, snapshot: int, hits: list[dict],
+                      surface: dict, details: dict) -> int:
+    """Attach scanner hits to their exposures (creating one for an unseen in-origin URL); updates
+    surface scores in place. Returns how many exposures received signals."""
+    known = {}
+    for (identifier, method), row in surface.items():
+        if identifier not in known or method == "GET":
+            known[identifier] = row
+    grouped: dict[str, tuple[dict | None, list]] = {}
+    for hit in hits:
+        try:
+            identifier, row = exposure_for(hit, known)
+        except ValueError:
+            continue
+        grouped.setdefault(identifier if row is None else row["identifier"], (row, []))[1].append(hit)
+    for identifier, (row, signals) in grouped.items():
+        method = row["method"] if row else "GET"
+        kind = details.get((identifier, method), {}).get("asset_type") or _classify(identifier)
+        try:
+            x = await store.add_exposure(target_id, identifier, asset_type=kind, method=method,
+                                         signals=signals, source="asm_prescan", snapshot_id=snapshot)
+        except ValueError as error:
+            log.debug("asm signal skipped for %r: %s", identifier, error)
+            continue
+        surface[(x["identifier"], method)] = {"identifier": x["identifier"], "method": method,
+                                              "exposure_score": x["exposure_score"]}
+    return len(grouped)
+
+
 async def run_prescan(store, target_id: int, base_url: str, profile_key: str = DEFAULT_PROFILE, *,
-                      fetch: Fetch | None = None, workdir: str = ".") -> dict:
+                      fetch: Fetch | None = None, workdir: str = ".", vuln_options: dict | None = None) -> dict:
+    """vuln_options: test hooks passed to vulnscan.vuln_scan (runner/proxy/which)."""
     summary = {"snapshot_id": None, "status": "failed", "exposures": 0, "drifts": 0, "requests": 0}
     try:
         summary["snapshot_id"] = snapshot = await store.start_asm_snapshot(target_id, profile_key)
-        result = await scan_surface(base_url, load_profile(profile_key), fetch or scoped_fetch(store, workdir))
-        surface, rejected = {}, 0
+        profile = load_profile(profile_key)
+        result = await scan_surface(base_url, profile, fetch or scoped_fetch(store, workdir))
+        surface, details, rejected = {}, {}, 0
         for item in result.items:
             try:
                 x = await store.add_exposure(
-                    target_id, item["url"], asset_type=item["asset_type"], params=item["params"],
-                    tech_stack=item["tech_stack"], auth_required=item["auth_required"],
-                    source="asm_prescan", snapshot_id=snapshot)
+                    target_id, item["url"], asset_type=item["asset_type"], method=item["method"],
+                    params=item["params"], tech_stack=item["tech_stack"], auth_required=item["auth_required"],
+                    hygiene=item["hygiene"], source="asm_prescan", snapshot_id=snapshot)
             except ValueError as error:  # a malformed path mined from JS; skip it, keep the rest
                 rejected += 1
                 log.debug("asm prescan skipped %r: %s", item["url"], error)
                 continue
-            surface[(x["identifier"], "GET")] = {"identifier": x["identifier"], "method": "GET",
-                                                 "exposure_score": x["exposure_score"]}
-        status = ("failed" if not surface else
-                  "partial" if result.errors or result.truncated or rejected else "completed")
+            key = (x["identifier"], item["method"])
+            surface[key] = {"identifier": x["identifier"], "method": item["method"],
+                            "exposure_score": x["exposure_score"]}
+            details[key] = {"asset_type": item["asset_type"], "params": item["params"]}
         errors = result.errors + ([f"{rejected} discovered paths were not valid URLs"] if rejected else [])
+        if surface and profile.vuln_scan is not None:
+            vuln = await vuln_scan(store, base_url, profile.vuln_scan,
+                                   [row | details[key] for key, row in surface.items()], **(vuln_options or {}))
+            summary["vuln_scan"] = {"status": vuln["status"], "reason": vuln.get("reason"),
+                                    "signals": len(vuln["hits"])}
+            summary["vuln_scan"]["exposures"] = await add_signals(
+                store, target_id, snapshot, vuln["hits"], surface, details)
+            if vuln["status"] == "skipped":
+                log.info("asm vuln scan skipped for %s: %s", base_url, vuln.get("reason"))
+            elif vuln["status"] == "partial":
+                errors.append("vulnerability scan stopped at its time budget")
+        status = ("failed" if not surface else
+                  "partial" if errors or result.truncated else "completed")
         await store.finish_asm_snapshot(snapshot, status, list(surface.values()),
                                         "; ".join(errors[:5]) or None)
         summary.update(status=status, exposures=len(surface), requests=result.requests)

@@ -210,10 +210,12 @@ const STATUS_TONE: Record<string, keyof typeof TONE> = {
 export function StatusPill({ value, className }: { value: string; className?: string }) {
   const key = value?.toLowerCase?.() ?? "";
   const live = ["running", "queued", "pausing", "stopping"].includes(key);
+  const raw = statusLabels[key] ?? value.replaceAll("_", " ");
+  const label = raw ? raw[0].toUpperCase() + raw.slice(1) : "";
   return (
     <span className={cn("inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset", TONE[STATUS_TONE[key] ?? "gray"], className)}>
       <span className={cn("h-1.5 w-1.5 rounded-full bg-current", live && "animate-pulse-dot")} />
-      {statusLabels[key] ?? value.replaceAll("_", " ")}
+      {label}
     </span>
   );
 }

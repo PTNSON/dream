@@ -142,6 +142,50 @@ class AsmApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("outside the registered task scope", snap["error"])
         self.assertEqual(hits, [])
 
+    async def test_schedule_and_signal_filter(self):
+        tid = (await self.call("POST", "/targets", json={"name": "t", "base_url": "http://127.0.0.1:9"})).json()["id"]
+        on = (await self.call("PUT", f"/targets/{tid}", json={"scan_interval_minutes": 360})).json()
+        self.assertEqual(on["scan_interval_minutes"], 360)
+        self.assertIsNotNone(on["next_scan_at"])
+        for bad in (5, 20000, -1):
+            self.assertIn((await self.call("PUT", f"/targets/{tid}", json={"scan_interval_minutes": bad})).status_code,
+                          (400, 422), bad)
+        off = (await self.call("PUT", f"/targets/{tid}", json={"scan_interval_minutes": 0})).json()
+        self.assertEqual((off["scan_interval_minutes"], off["next_scan_at"]), (None, None))
+        store = Store(self.pool, None)
+        await store.add_exposure(int(tid), "http://127.0.0.1:9/a", asset_type="endpoint")
+        await store.add_exposure(int(tid), "http://127.0.0.1:9/b", asset_type="endpoint",
+                                 signals=[{"tool": "nuclei", "id": "x", "severity": "low", "matched_url": "u"}])
+        page = (await self.call("GET", f"/exposures?target_id={tid}&has_signal=true")).json()
+        self.assertEqual([httpx.URL(x["identifier"]).path for x in page["exposures"]], ["/b"])
+        self.assertEqual(page["exposures"][0]["signals"][0]["id"], "x")
+
+    async def test_all_tasks_view_merges_manual_and_campaign_rows(self):
+        tid = (await self.call("POST", "/targets", json={"name": "t", "base_url": "http://127.0.0.1:9"})).json()["id"]
+        signal = {"tool": "nuclei", "id": "dream-directory-listing", "severity": "medium", "matched_url": "u"}
+        await Store(self.pool, None).add_exposure(int(tid), "http://127.0.0.1:9/ftp", asset_type="exposed_file",
+                                                  signals=[signal])
+        campaign = await Store.create_task(self.pool, "merge regression")
+        ftp = await campaign.add_exposure(int(tid), "http://127.0.0.1:9/ftp", asset_type="exposed_file")
+        await campaign.add_exposure(int(tid), "http://127.0.0.1:9/api/x", asset_type="api_route")
+        await campaign.record_exposure_finding(ftp["id"])  # the trigger also mirrors it onto the manual row
+
+        page = (await self.call("GET", f"/exposures?target_id={tid}")).json()
+        by_path = {httpx.URL(x["identifier"]).path: x for x in page["exposures"]}
+        self.assertEqual((page["total"], set(by_path)), (2, {"/ftp", "/api/x"}))
+        merged = by_path["/ftp"]
+        self.assertEqual((merged["test_status"], merged["findings_count"], merged["exploration_id"]),
+                         ("exploited", 1, None))
+        self.assertEqual((merged["task_ids"], merged["signals"][0]["id"]),
+                         ([str(campaign.exp_id)], "dream-directory-listing"))
+        untested = (await self.call("GET", f"/exposures?target_id={tid}&test_status=untested")).json()
+        self.assertEqual([httpx.URL(x["identifier"]).path for x in untested["exposures"]], ["/api/x"])
+        self.assertEqual((await self.call("GET", f"/targets/{tid}/summary")).json()["findings_linked"], 1)
+
+        own = (await self.call("GET", f"/exposures?target_id={tid}&task_id={campaign.exp_id}")).json()
+        self.assertEqual(own["total"], 2)
+        self.assertEqual({tuple(x["task_ids"]) for x in own["exposures"]}, {(str(campaign.exp_id),)})
+
     async def test_profiles_are_listed(self):
         self.assertEqual([p["key"] for p in (await self.call("GET", "/profiles")).json()],
                          ["full-api-tech-recon", "quick-web-surface"])

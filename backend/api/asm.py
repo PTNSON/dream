@@ -1,7 +1,4 @@
 """Authenticated Web Attack Surface (ASM) API: targets, manual scans, exposures, snapshots, drifts."""
-import asyncio
-import logging
-import os
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -9,16 +6,14 @@ from pydantic import Field
 
 from .graphs import no_store
 from .registry import authenticated
-from dream.asm.prescan import ManualScanStore, run_prescan
 from dream.asm.profiles import list_profiles, load_profile
 from dream.asm.reads import AsmReader
-from dream.config import CONFIG
+from dream.asm.schedule import INTERVAL_RANGE, start_manual_scan
 from dream.registry import Input
 from dream.scope import origin
 from dream.storage import Store
 
 router = APIRouter(prefix='/api/asm', dependencies=[Depends(authenticated), Depends(no_store)])
-log = logging.getLogger('dream.asm')
 
 
 class ScopeRuleInput(Input):
@@ -37,6 +32,7 @@ class TargetUpdate(Input):
     name: str | None = Field(default=None, min_length=1, max_length=200)
     scope_rules: list[ScopeRuleInput] | None = Field(default=None, max_length=100)  # [] revokes
     profile: str | None = None
+    scan_interval_minutes: int | None = Field(default=None, ge=0, le=INTERVAL_RANGE[1])  # 0 = off
 
 
 class ScanRequest(Input):
@@ -94,6 +90,14 @@ async def update_target(target_id: int, body: TargetUpdate, request: Request):
         async with request.app.state.pool.acquire() as con:
             await con.execute('UPDATE asm_targets SET name=COALESCE($2,name), profile=COALESCE($3,profile), '
                               'updated_at=now() WHERE id=$1', target_id, body.name, body.profile)
+    if body.scan_interval_minutes is not None:
+        minutes = body.scan_interval_minutes or None
+        if minutes is not None and minutes < INTERVAL_RANGE[0]:
+            raise ValueError(f'scan_interval_minutes must be 0 (off) or between {INTERVAL_RANGE[0]} and {INTERVAL_RANGE[1]}')
+        async with request.app.state.pool.acquire() as con:
+            await con.execute('UPDATE asm_targets SET scan_interval_minutes=$2, next_scan_at=CASE WHEN $2::int IS NULL '
+                              'THEN NULL ELSE now() + make_interval(mins => $2::int) END, updated_at=now() WHERE id=$1',
+                              target_id, minutes)
     return await reader(request).target(target_id)
 
 
@@ -122,21 +126,11 @@ async def drifts(target_id: int, request: Request, snapshot_id: int | None = Que
 async def scan(target_id: int, request: Request, body: ScanRequest | None = None):
     """Start a manual scan in the background; poll /snapshots for its outcome."""
     record = await reader(request).target(target_id)
-    profile = (body.profile if body and body.profile else None) or record['profile']
-    load_profile(profile)
     running = getattr(request.app.state, 'asm_scans', None)
     if running is None:
         running = request.app.state.asm_scans = {}
-    if (task := running.get(target_id)) is not None and not task.done():
-        raise ValueError('a scan of this target is already running')
-    store = ManualScanStore(request.app.state.pool, record)
-    workdir = os.path.join(CONFIG.command_workdir, f'asm-target{target_id}')
-
-    async def work():
-        summary = await run_prescan(store, target_id, record['base_url'], profile, workdir=workdir)
-        log.info('manual asm scan of %s: %s', record['base_url'], summary)
-    running[target_id] = asyncio.create_task(work())  # kept referenced until the next scan replaces it
-    return {'target_id': str(target_id), 'profile': profile, 'state': 'started'}
+    return start_manual_scan(request.app.state.pool, running, {**record, 'id': target_id},
+                             body.profile if body else None)
 
 
 @router.get('/exposures')
@@ -144,10 +138,10 @@ async def exposures(request: Request, target_id: int = Query(..., gt=0), task_id
                     test_status: str | None = Query(None, max_length=20), asset_type: str | None = Query(None, max_length=20),
                     min_score: int = Query(0, ge=0, le=100), tech: str | None = Query(None, max_length=100),
                     q: str = Query('', max_length=200), limit: int = Query(100, ge=1, le=500),
-                    offset: int = Query(0, ge=0, le=100000)):
+                    offset: int = Query(0, ge=0, le=100000), has_signal: bool = Query(False)):
     return await reader(request).exposures(target_id, task_id=task_id, test_status=test_status,
                                            asset_type=asset_type, min_score=min_score, tech=tech, q=q,
-                                           limit=limit, offset=offset)
+                                           limit=limit, offset=offset, has_signal=has_signal)
 
 
 @router.patch('/exposures/{exposure_id}')

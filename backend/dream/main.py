@@ -107,6 +107,9 @@ async def _decompose(store: Store, goal: str, desc: str) -> None:
             log.warning("no scope registered and none derivable from objective; HTTP requests are blocked")
 
 
+MANUAL_SCAN_REUSE_HOURS = 24  # a campaign starts from a manual Attack Surface scan this recent
+
+
 async def _prescan(store: Store) -> None:
     """Map the campaign target's web surface before the planner starts. Never blocks the run:
     run_prescan records failures on the snapshot instead of raising."""
@@ -114,6 +117,11 @@ async def _prescan(store: Store) -> None:
     target = await store.campaign_target()
     if target is None:
         log.warning("no ASM target linked to this campaign; skipping the surface pre-scan")
+        return
+    seeded = await store.seed_from_manual_scan(target["id"], MANUAL_SCAN_REUSE_HOURS)
+    if seeded is not None:
+        log.info("asm pre-scan of %s: reused manual snapshot #%s (profile %s, %s exposures)",
+                 target["base_url"], seeded["snapshot_id"], seeded["profile"], seeded["exposures"])
         return
     from .asm.prescan import run_prescan
     summary = await run_prescan(store, target["id"], target["base_url"], target["profile"],

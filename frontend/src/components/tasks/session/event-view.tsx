@@ -1,6 +1,6 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { AlertCircle, CheckCircle2, Loader2 } from "lucide-react";
 import { MarkdownView } from "@/components/ui";
 import { dateTime, type AgentEvent } from "@/lib/task-types";
@@ -65,20 +65,147 @@ function Value({ value }: { value: unknown }) {
   return <Code>{JSON.stringify(value, null, 2)}</Code>;
 }
 
-function Section({ title, children }: { title: string; children: ReactNode }) {
+function Section({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
   return (
     <div className="space-y-1.5">
-      <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{title}</p>
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{title}</p>
+        {action}
+      </div>
       {children}
     </div>
   );
 }
 
-/** What the agent asked the tool to do: commands as a terminal block, other arguments as labelled rows. */
+const STATUS_REASON: Record<number, string> = {
+  200: "OK", 201: "Created", 202: "Accepted", 204: "No Content",
+  301: "Moved Permanently", 302: "Found", 304: "Not Modified", 307: "Temporary Redirect", 308: "Permanent Redirect",
+  400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed",
+  409: "Conflict", 422: "Unprocessable Entity", 429: "Too Many Requests",
+  500: "Internal Server Error", 502: "Bad Gateway", 503: "Service Unavailable",
+};
+
+function formatHttpRequest(args: Record<string, unknown>): string | null {
+  if (typeof args.url !== "string" || !/^https?:\/\//i.test(args.url)) return null;
+  let path = args.url;
+  let host = "";
+  try {
+    const u = new URL(args.url);
+    host = u.host;
+    const params = asObject(args.params);
+    if (params) {
+      for (const [k, v] of Object.entries(params)) {
+        if (v !== undefined && v !== null) u.searchParams.set(k, String(v));
+      }
+    }
+    path = (u.pathname || "/") + u.search;
+  } catch {
+    return null;
+  }
+  const method = String(args.method ?? "GET").toUpperCase();
+  const lines = [`${method} ${path} HTTP/1.1`];
+  const headers = asObject(args.headers) ?? {};
+  const hasHost = Object.keys(headers).some((k) => k.toLowerCase() === "host");
+  if (host && !hasHost) lines.push(`Host: ${host}`);
+  for (const [k, v] of Object.entries(headers)) {
+    if (v !== undefined && v !== null) lines.push(`${k}: ${String(v)}`);
+  }
+  let body = "";
+  if (args.json !== undefined && args.json !== null) {
+    if (!Object.keys(headers).some((k) => k.toLowerCase() === "content-type")) {
+      lines.push("Content-Type: application/json");
+    }
+    body = JSON.stringify(args.json, null, 2);
+  } else if (args.data !== undefined && args.data !== null) {
+    body = typeof args.data === "string" ? args.data : JSON.stringify(args.data, null, 2);
+  } else if (args.body !== undefined && args.body !== null) {
+    body = typeof args.body === "string" ? args.body : JSON.stringify(args.body, null, 2);
+  }
+  return body ? `${lines.join("\n")}\n\n${body}` : lines.join("\n");
+}
+
+function parseLooseHttpOutput(raw: unknown): { status: number; headers: Record<string, unknown> | null; body: string } | null {
+  const obj = asObject(raw);
+  if (obj && typeof obj.status === "number") {
+    let body = "";
+    if (typeof obj.body === "string") body = obj.body;
+    else if (obj.body && typeof obj.body === "object") body = JSON.stringify(obj.body, null, 2);
+    return { status: obj.status, headers: asObject(obj.headers), body };
+  }
+  if (typeof raw !== "string") return null;
+  const statusMatch = raw.match(/"status"\s*:\s*(\d{3})/);
+  if (!statusMatch) return null;
+  const status = Number(statusMatch[1]);
+  let headers: Record<string, unknown> | null = null;
+  const headersMatch = raw.match(/"headers"\s*:\s*(\{[\s\S]*?\})\s*,\s*"body"/);
+  if (headersMatch) headers = asObject(headersMatch[1]);
+  let body = "";
+  const bodyIdx = raw.search(/"body"\s*:\s*"/);
+  if (bodyIdx !== -1) {
+    let slice = raw.slice(bodyIdx).replace(/^"body"\s*:\s*"/, "");
+    slice = slice.replace(/"\s*\}\s*$/, "");
+    body = slice.replace(/\\"/g, '"').replace(/\\n/g, "\n").replace(/\\r/g, "\r").replace(/\\t/g, "\t").replace(/\\\\/g, "\\");
+  }
+  return { status, headers, body };
+}
+
+function formatHttpResponse(raw: unknown): string | null {
+  const parsed = parseLooseHttpOutput(raw);
+  if (!parsed) return null;
+  const reason = STATUS_REASON[parsed.status] ? ` ${STATUS_REASON[parsed.status]}` : "";
+  const lines = [`HTTP/1.1 ${parsed.status}${reason}`];
+  if (parsed.headers) {
+    for (const [k, v] of Object.entries(parsed.headers)) {
+      if (v !== undefined && v !== null) lines.push(`${k}: ${String(v)}`);
+    }
+  }
+  let body = parsed.body;
+  if (body) {
+    try {
+      const jsonBody = JSON.parse(body);
+      if (typeof jsonBody === "object" && jsonBody !== null) body = JSON.stringify(jsonBody, null, 2);
+    } catch {
+      /* keep unescaped text/HTML body (or truncated JSON) as-is */
+    }
+  }
+  return body ? `${lines.join("\n")}\n\n${body}` : lines.join("\n");
+}
+
+function ModeToggle({ mode, onChange }: { mode: "http" | "raw"; onChange: (m: "http" | "raw") => void }) {
+  return (
+    <div className="inline-flex rounded-md border border-border bg-muted/40 p-0.5 text-[11px]">
+      {(["http", "raw"] as const).map((m) => (
+        <button
+          key={m}
+          type="button"
+          onClick={() => onChange(m)}
+          className={`rounded px-1.5 py-0.5 font-medium uppercase transition ${
+            mode === m ? "bg-card text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          {m}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** What the agent asked the tool to do: commands as a terminal block, HTTP requests as raw HTTP, other arguments as labelled rows. */
 export function ToolInput({ event }: { event: AgentEvent }) {
+  const [mode, setMode] = useState<"http" | "raw">("http");
   const raw = event.data.input ?? event.data;
   const args = asObject(raw);
   if (!args) return <Section title="Input"><Value value={raw} /></Section>;
+  const httpReq = event.tool_name === "WebRequest" || (typeof args.url === "string" && /^https?:\/\//i.test(args.url))
+    ? formatHttpRequest(args)
+    : null;
+  if (httpReq && mode === "http") {
+    return (
+      <Section title="Input" action={<ModeToggle mode={mode} onChange={setMode} />}>
+        <Code>{httpReq}</Code>
+      </Section>
+    );
+  }
   const { command, ...rest } = args;
   const entries = Object.entries(rest);
   return (
@@ -92,7 +219,7 @@ export function ToolInput({ event }: { event: AgentEvent }) {
         </Section>
       )}
       {entries.length > 0 && (
-        <Section title={typeof command === "string" ? "Other arguments" : "Input"}>
+        <Section title={typeof command === "string" ? "Other arguments" : "Input"} action={httpReq ? <ModeToggle mode={mode} onChange={setMode} /> : undefined}>
           <dl className="divide-y divide-border rounded-lg border border-border">
             {entries.map(([k, v]) => (
               <div key={k} className="grid grid-cols-[140px_1fr] gap-3 px-3 py-2 text-sm">
@@ -119,6 +246,7 @@ export function ToolResult({
   input?: Record<string, unknown> | null;
   onOpenIntent?: (id: string) => void;
 }) {
+  const [mode, setMode] = useState<"http" | "raw">("http");
   if (!result)
     return (
       <Section title="Result">
@@ -195,9 +323,18 @@ export function ToolResult({
       );
   }
 
+  const httpRes = formatHttpResponse(text || output);
   return (
-    <Section title="Output">
-      {text ? <Code dark>{text}</Code> : output !== undefined && output !== "" ? <Value value={output} /> : <span className="text-sm text-muted-foreground">The tool returned no output.</span>}
+    <Section title="Output" action={httpRes ? <ModeToggle mode={mode} onChange={setMode} /> : undefined}>
+      {httpRes && mode === "http" ? (
+        <Code dark>{httpRes}</Code>
+      ) : text ? (
+        <Code dark>{text}</Code>
+      ) : output !== undefined && output !== "" ? (
+        <Value value={output} />
+      ) : (
+        <span className="text-sm text-muted-foreground">The tool returned no output.</span>
+      )}
     </Section>
   );
 }

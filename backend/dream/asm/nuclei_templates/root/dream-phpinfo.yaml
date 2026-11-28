@@ -1,0 +1,19 @@
+id: dream-phpinfo
+
+info:
+  name: phpinfo page exposed
+  author: dream
+  severity: low
+  tags: exposure,php
+
+http:
+  - method: GET
+    path:
+      - "{{RootURL}}/phpinfo.php"
+      - "{{RootURL}}/info.php"
+    matchers-condition: and
+    matchers:
+      - type: status
+        status: [200]
+      - type: word
+        words: ["PHP Version", "phpinfo()"]

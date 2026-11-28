@@ -21,6 +21,17 @@ class Probe:
 
 
 @dataclass(frozen=True)
+class VulnScan:
+    tools: tuple[str, ...]  # subset of VULN_TOOLS, run in this order
+    top_n: int              # how many of the riskiest exposures the tools receive
+    rate_limit: int         # requests/second per tool
+    budget_seconds: int     # wall clock for the whole step; running tools are killed at expiry
+
+
+VULN_TOOLS = ("nuclei", "dalfox", "crlfuzz")
+
+
+@dataclass(frozen=True)
 class ScanProfile:
     key: str
     name: str
@@ -29,6 +40,8 @@ class ScanProfile:
     js_max_files: int       # 0 disables JS bundle mining
     probe_discovered: bool  # also GET each JS-discovered route to learn status/auth
     probes: tuple[Probe, ...]
+    openapi: bool = False               # expand found API docs into documented operations
+    vuln_scan: VulnScan | None = None   # light candidate scan through the scoped proxy; None = off
 
 
 def parse_profile(key: str, data) -> ScanProfile:
@@ -55,8 +68,31 @@ def parse_profile(key: str, data) -> ScanProfile:
                 or not item["path"].startswith("/") or item.get("asset_type") not in ASSET_TYPES):
             raise ValueError(f"profile {key}: each probe needs a /path and a known asset_type")
         probes.append(Probe(item["path"], item["asset_type"]))
+    openapi_on = data.get("openapi", False)
+    if not isinstance(openapi_on, bool):
+        raise ValueError(f"profile {key}: openapi must be true or false")
     return ScanProfile(key, name.strip(), str(data.get("description", "")), max_requests, js_max,
-                       probe_discovered, tuple(probes))
+                       probe_discovered, tuple(probes), openapi_on, _vuln_scan(key, data.get("vuln_scan")))
+
+
+def _vuln_scan(key: str, block) -> VulnScan | None:
+    if block is None:
+        return None
+    if not isinstance(block, dict):
+        raise ValueError(f"profile {key}: vuln_scan must be a mapping")
+    if not block.get("enabled", False):
+        return None
+    tools = block.get("tools", list(VULN_TOOLS))
+    if not isinstance(tools, list) or not tools or any(t not in VULN_TOOLS for t in tools):
+        raise ValueError(f"profile {key}: vuln_scan.tools must list some of {', '.join(VULN_TOOLS)}")
+    numbers = {}
+    for field, default, low, high in (("top_n", 25, 1, 200), ("rate_limit", 10, 1, 100),
+                                      ("budget_seconds", 240, 10, 900)):
+        value = block.get(field, default)
+        if type(value) is not int or not low <= value <= high:
+            raise ValueError(f"profile {key}: vuln_scan.{field} must be an integer between {low} and {high}")
+        numbers[field] = value
+    return VulnScan(tuple(dict.fromkeys(tools)), **numbers)
 
 
 def load_profile(key: str = DEFAULT_PROFILE) -> ScanProfile:

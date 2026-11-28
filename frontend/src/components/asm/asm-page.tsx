@@ -4,12 +4,12 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Bug, Crosshair, GitCompareArrows, Pencil, Play, Plus, Radar, ShieldAlert, Trash2 } from "lucide-react";
 import { Button, Card, Confirm, Dialog, Empty, ErrorText, Field, Input, Metric, Notice, Select, StatusPill, Textarea } from "@/components/ui";
 import { systemRequest } from "@/lib/system-client";
-import { formatScopeRules, parseScopeRules, type Profile, type Snapshot, type Summary, type Target } from "@/lib/asm";
+import { SCAN_INTERVALS, formatScopeRules, parseScopeRules, type Profile, type Snapshot, type Summary, type Target } from "@/lib/asm";
 import { cn } from "@/lib/utils";
 import { ExposureTable, SnapshotDiff } from "./asm-panels";
 
 const POLL_MS = 3000;
-const POLL_LIMIT = 60; // ~3 minutes; a scan outliving this keeps running and shows up on refresh
+const POLL_LIMIT = 140; // ~7 minutes (full profile + vuln step); a longer scan keeps running and shows up on refresh
 
 type TargetForm = { id?: string; name: string; base_url: string; profile: string; scope: string };
 
@@ -74,6 +74,17 @@ export function AsmPage() {
     }
   }
 
+  async function setSchedule(minutes: number) {
+    if (!target) return;
+    setError(null);
+    try {
+      await systemRequest(`asm/targets/${target.id}`, { method: "PUT", body: JSON.stringify({ scan_interval_minutes: minutes }) });
+      refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not change the schedule.");
+    }
+  }
+
   async function saveTarget(event: FormEvent) {
     event.preventDefault();
     if (!form) return;
@@ -132,6 +143,11 @@ export function AsmPage() {
                   title={revoked ? "Scope is revoked; edit the target to scan" : `Scan with ${target.profile}`}>
                   <Play className="h-4 w-4" /> {scanning ? "Scanning…" : "Scan now"}
                 </Button>
+                <Select aria-label="Scan schedule" value={String(target.scan_interval_minutes ?? 0)}
+                  onChange={(e) => void setSchedule(Number(e.target.value))}
+                  options={[...SCAN_INTERVALS.map((o) => ({ value: String(o.value), label: o.label })),
+                    ...(SCAN_INTERVALS.some((o) => o.value === (target.scan_interval_minutes ?? 0)) ? []
+                      : [{ value: String(target.scan_interval_minutes), label: `Every ${target.scan_interval_minutes} min` }])]} />
                 <Button size="md" aria-label="Edit target" onClick={() => setForm({ id: target.id, name: target.name, base_url: target.base_url, profile: target.profile, scope: formatScopeRules(target.scope_rules) })}>
                   <Pencil className="h-4 w-4" />
                 </Button>
@@ -148,6 +164,7 @@ export function AsmPage() {
             <span>Scope: {revoked ? <span className="font-medium text-red-700">revoked — all requests refused</span> : target.scope_rules.map((r) => `${r.kind} ${r.value}`).join(", ")}</span>
             <span>Profile: {target.profile}</span>
             {snapshots[0] && <span className="inline-flex items-center gap-1.5">Last scan: <StatusPill value={snapshots[0].status} /></span>}
+            {target.next_scan_at && <span>Next scan: {new Date(target.next_scan_at).toLocaleString()}</span>}
           </div>
         )}
       </div>

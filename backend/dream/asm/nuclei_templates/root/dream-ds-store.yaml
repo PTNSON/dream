@@ -1,0 +1,18 @@
+id: dream-ds-store
+
+info:
+  name: macOS .DS_Store file exposed
+  author: dream
+  severity: low
+  tags: exposure
+
+http:
+  - method: GET
+    path:
+      - "{{RootURL}}/.DS_Store"
+    matchers-condition: and
+    matchers:
+      - type: status
+        status: [200]
+      - type: word
+        words: ["Bud1"]

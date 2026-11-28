@@ -95,7 +95,10 @@ writes go through `AsmMixin.add_exposure`, which normalizes the identifier and r
 `add_intent(exposure_id)` → queued, claim → testing, `report_finding` → exploited (same
 transaction), intent done/exhausted → tested, blocked/stopped → untested; progress states never
 overwrite `exploited` or operator `ignored`. The planner sees `graph_overview()["attack_surface"]`
-each round; workers add surface with `register_surface_exposure`.
+each round; workers add surface with `register_surface_exposure`. Recon V2 (`SPEC-asm-recon-v2.md`): OpenAPI
+expansion, passive header `hygiene`, scanner `signals` (nuclei/dalfox/crlfuzz, always through a
+short-lived scoped proxy, bundled templates only — candidates, never findings) and periodic scans
+(`asm/schedule.py`, API lifespan loop).
 
 **Scope** (`dream/scope.py`, `storage/asm.py`): `Store.scope_policy()` is the single source for
 every HTTP path — the `WebRequest` tool (`tools/web.py::_scoped_do`, re-checked on every redirect
@@ -119,8 +122,8 @@ unset). The Next.js server proxies browser calls through **allowlists** —
 `frontend/src/lib/server/system-proxy.ts` (paths per method + forwarded query keys) and
 `frontend/src/lib/server/task-proxy.ts`; a new backend route or query parameter is unreachable from
 the UI until added there. Backend reads return bigint IDs as strings; proxy responses are always
-parsed as JSON (don't return 204 from routes the UI calls). UI names: Campaigns (`/tasks`),
-Attack Surface (`/asm`), HTTP Evidence (`/traffic`), RoE Policy (`/guard`).
+parsed as JSON (don't return 204 from routes the UI calls). UI names (keep them): Tasks (`/tasks`),
+Attack Surface (`/asm`), Traffic (`/traffic`), Guard (`/guard`); browser tab title `Dream`.
 
 Config is env-driven (`dream/config.py`): `DREAM_MODEL`/`DREAM_MODEL_FALLBACKS`,
 `DREAM_LLM_BASE_URL`/`DREAM_LLM_API_KEY` (OpenAI-compatible gateways), `DREAM_WORKERS`,

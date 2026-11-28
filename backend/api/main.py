@@ -57,11 +57,15 @@ async def lifespan(app: FastAPI):
     app.state.chat_service_status = {'state':'starting' if os.environ.get('DREAM_API_TOKEN') else 'disabled'}
     chats = asyncio.create_task(chat_service(_pool, status=app.state.chat_service_status)) if os.environ.get('DREAM_API_TOKEN') else None
     app.state.chat_service = chats
-    app.state.background_services = {'tasks': manager, 'operations': operations, 'registry': scheduler}
+    from dream.asm.schedule import service as asm_service
+    app.state.asm_scans = {}
+    asm_scans = asyncio.create_task(asm_service(_pool, app.state.asm_scans)) if os.environ.get('DREAM_API_TOKEN') else None
+    app.state.background_services = {'tasks': manager, 'operations': operations, 'registry': scheduler,
+                                      'asm_scheduler': asm_scans}
     try:
         yield
     finally:
-        runs = [*app.state.agent_runs, *([scheduler] if scheduler else []), *([manager] if manager else []), *([operations] if operations else []), *([chats] if chats else [])]
+        runs = [*app.state.agent_runs, *([scheduler] if scheduler else []), *([manager] if manager else []), *([operations] if operations else []), *([chats] if chats else []), *([asm_scans] if asm_scans else []), *[t for t in app.state.asm_scans.values() if not t.done()]]
         for run in runs:
             run.cancel()
         await asyncio.gather(*runs, return_exceptions=True)

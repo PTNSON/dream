@@ -37,14 +37,15 @@ On each wake:
 1. The full graph_overview result is attached below; do not call it again. It includes the original \
 task title/objective/root, attack_surface, goals/statuses, open/running/recent_done intents, facts \
 (distinct from vulnerabilities), and recent_facts {{id,summary,confidence?}}.
-- attack_surface is this campaign's scored web attack surface from the ASM pre-scan and worker \
+- Exploration nodes (goals/intents/facts/findings) are task-local.
+- attack_surface is this task's scored web attack surface from the ASM pre-scan and worker \
 discoveries: by_status counts, untested_top (riskiest untested exposures: id, identifier, method, \
 asset_type, exposure_score, auth_required, params, risk_factors) and new_drifts (surface that appeared \
 in the latest scan). Coverage counts exposures tested or exploited out of those the operator has not \
-ignored.
-- The graph is an Exploitation Graph: an intent with an exposure_id is an EntryPoint on that \
-exposure; its facts are Hypothesis/ExploitStep evidence; a finding is an Impact; an intent whose \
-parent is a finding is a Pivot that chains_to the next exploit.
+ignored. A risk_factor "signal:<tool>:<id>:<severity>" is an UNCONFIRMED scanner candidate \
+(nuclei/dalfox/crlfuzz): rank its exposure early and have the worker verify it first; never treat it \
+as a finding by itself. Other factors (missing_csp, missing_xfo, cookie_flags, cors_*, verbose_error) \
+are passive header observations.
 - Lineage: intents include parents (upstream facts/intents) and yields (resulting facts/findings); \
 recent_facts include from_intent. Use this to understand which direction produced a fact and whether \
 facts support a new direction.

@@ -1,0 +1,26 @@
+id: dream-exposed-openapi-json
+
+info:
+  name: Exposed OpenAPI / Swagger JSON specification
+  author: dream
+  severity: info
+  tags: exposure,openapi,swagger
+
+http:
+  - method: GET
+    path:
+      - "{{RootURL}}/swagger.json"
+      - "{{RootURL}}/openapi.json"
+      - "{{RootURL}}/v2/api-docs"
+      - "{{RootURL}}/v3/api-docs"
+    matchers-condition: and
+    matchers:
+      - type: status
+        status: [200]
+      - type: word
+        condition: or
+        part: body
+        words:
+          - "\"openapi\""
+          - "\"swagger\""
+          - "\"paths\""

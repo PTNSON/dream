@@ -1,0 +1,27 @@
+id: dream-backup-archive
+
+info:
+  name: Backup archive or dump exposed
+  author: dream
+  severity: medium
+  tags: exposure,backup
+
+http:
+  - method: GET
+    path:
+      - "{{RootURL}}/backup.zip"
+      - "{{RootURL}}/backup.tar.gz"
+      - "{{RootURL}}/backup.sql"
+      - "{{RootURL}}/db.sql"
+      - "{{RootURL}}/dump.sql"
+      - "{{RootURL}}/site.zip"
+    matchers-condition: and
+    matchers:
+      - type: status
+        status: [200]
+      - type: dsl
+        dsl:
+          - "!contains(tolower(content_type), 'text/html')"
+      - type: dsl
+        dsl:
+          - "len(body) > 100"

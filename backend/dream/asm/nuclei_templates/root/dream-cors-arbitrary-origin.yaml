@@ -1,0 +1,21 @@
+id: dream-cors-arbitrary-origin
+
+info:
+  name: CORS reflects an arbitrary origin
+  author: dream
+  severity: high
+  tags: cors,misconfig
+
+http:
+  - method: GET
+    path:
+      - "{{RootURL}}/"
+      - "{{RootURL}}/rest/user/whoami"
+      - "{{RootURL}}/api/"
+    headers:
+      Origin: https://dream-cors-probe.invalid
+    stop-at-first-match: true
+    matchers:
+      - type: regex
+        part: header
+        regex: ['(?i)access-control-allow-origin:\s*https://dream-cors-probe\.invalid']

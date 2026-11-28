@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { displayPath, exposureQuery, formatScopeRules, groupDrifts, parseScopeRules, riskBand, type Drift } from "../src/lib/asm";
+import { displayPath, exposureQuery, formatScopeRules, groupDrifts, parseScopeRules, riskBand, worstSeverity, type Drift } from "../src/lib/asm";
 
 test("risk bands follow the backend high-risk threshold", () => {
   assert.equal(riskBand(85), "high");
@@ -11,11 +11,11 @@ test("risk bands follow the backend high-risk threshold", () => {
 });
 
 test("exposure query sends only active filters", () => {
-  const empty = { q: "  ", testStatus: "", assetType: "", tech: "", minScore: 0 };
+  const empty = { q: "  ", testStatus: "", assetType: "", tech: "", minScore: 0, hasSignal: false };
   assert.equal(exposureQuery("7", empty, 50, 0), "target_id=7&limit=50&offset=0");
-  const full = { q: " login ", testStatus: "untested", assetType: "auth_surface", tech: "Express", minScore: 70 };
+  const full = { q: " login ", testStatus: "untested", assetType: "auth_surface", tech: "Express", minScore: 70, hasSignal: true };
   assert.equal(new URLSearchParams(exposureQuery("7", full, 50, 100)).toString(),
-    "target_id=7&limit=50&offset=100&q=login&test_status=untested&asset_type=auth_surface&tech=Express&min_score=70");
+    "target_id=7&limit=50&offset=100&q=login&test_status=untested&asset_type=auth_surface&tech=Express&min_score=70&has_signal=true");
 });
 
 test("scope rules round-trip and report bad lines", () => {
@@ -39,4 +39,12 @@ test("drifts group by change, riskiest first", () => {
 test("identifiers display as path plus query", () => {
   assert.equal(displayPath("http://juice:3000/rest/products/search?q"), "/rest/products/search?q");
   assert.equal(displayPath("not a url"), "not a url");
+});
+
+test("worst scanner severity wins; unknown levels count as info", () => {
+  const sig = (severity: string) => ({ tool: "nuclei", id: severity, name: "", severity, matched_url: "" });
+  assert.equal(worstSeverity(undefined), null);
+  assert.equal(worstSeverity([]), null);
+  assert.equal(worstSeverity([sig("low"), sig("high"), sig("medium")]), "high");
+  assert.equal(worstSeverity([sig("weird")]), "info");
 });

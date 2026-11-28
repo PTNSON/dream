@@ -140,7 +140,7 @@ export async function proxySystem(request: NextRequest, parts: string[]) {
             "direction",
             "days",
             "host", "contains", "body_contains", "method", "resp_min", "resp_max", "sort",
-            "target_id", "test_status", "asset_type", "min_score", "tech", "offset", "snapshot_id",
+            "target_id", "test_status", "asset_type", "min_score", "tech", "offset", "snapshot_id", "has_signal",
           ].includes(key)
         )
           url.searchParams.set(key, value);

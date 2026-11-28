@@ -7,6 +7,7 @@ js_bundles:
   enabled: true
   max_files: 8
 probe_discovered: false
+openapi: true
 probes:
   - {path: /robots.txt, asset_type: exposed_file}
   - {path: /.well-known/security.txt, asset_type: exposed_file}

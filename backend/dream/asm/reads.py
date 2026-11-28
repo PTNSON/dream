@@ -9,6 +9,24 @@ HIGH_RISK = 70  # exposure_score at or above this counts as a high-risk surface
 OPERATOR_STATUSES = ("ignored", "untested")
 _ID_KEYS = ("id", "target_id", "exploration_id", "snapshot_id", "previous_snapshot_id")
 _EXPOSURE_FILTERS = ("test_status", "asset_type")
+# "All tasks" view: one row per endpoint. The representative row is the manual-scan row when there is
+# one (else the newest campaign's); status is the furthest any campaign got (an operator ignore on the
+# representative wins) and findings are summed over campaign rows only (manual rows only mirror them).
+_MERGED = """(
+  SELECT r.id, r.target_id, r.exploration_id, r.snapshot_id, r.identifier, r.method, r.asset_type, r.params,
+         r.tech_stack, r.auth_required, r.exposure_score, r.risk_factors, r.source, r.hygiene, r.signals,
+         r.created_at, r.updated_at, a.task_ids, a.findings_count,
+         CASE WHEN r.test_status='ignored' THEN 'ignored'
+              ELSE (ARRAY['untested','tested','queued','testing','exploited'])[a.progress] END AS test_status
+  FROM (SELECT DISTINCT ON (identifier, method) * FROM asm_exposures WHERE target_id=$1
+        ORDER BY identifier, method, (exploration_id IS NULL) DESC, id DESC) r
+  JOIN (SELECT identifier, method,
+               COALESCE(array_agg(DISTINCT exploration_id) FILTER (WHERE exploration_id IS NOT NULL), '{}') AS task_ids,
+               COALESCE(sum(findings_count) FILTER (WHERE exploration_id IS NOT NULL), 0)::int AS findings_count,
+               max(CASE test_status WHEN 'exploited' THEN 5 WHEN 'testing' THEN 4 WHEN 'queued' THEN 3
+                                    WHEN 'tested' THEN 2 ELSE 1 END) AS progress
+        FROM asm_exposures WHERE target_id=$1 GROUP BY identifier, method) a
+    ON a.identifier=r.identifier AND a.method=r.method)"""
 
 
 def _out(row) -> dict:
@@ -16,6 +34,8 @@ def _out(row) -> dict:
     for key in _ID_KEYS:
         if record.get(key) is not None:
             record[key] = str(record[key])
+    if "task_ids" in record:
+        record["task_ids"] = sorted((str(i) for i in record["task_ids"] or ()), key=int)
     return record
 
 
@@ -44,7 +64,8 @@ class AsmReader:
         return _out(row)
 
     async def summary(self, target_id: int) -> dict:
-        """The four KPIs. An endpoint seen by several campaigns counts once."""
+        """The four KPIs. An endpoint seen by several campaigns counts once; findings are counted on
+        campaign rows only (the manual-scan row mirrors them, see dream_asm_mirror_status)."""
         await self.target(target_id)
         async with self.pool.acquire() as con:
             row = await con.fetchrow(f"""
@@ -52,7 +73,7 @@ class AsmReader:
                   count(DISTINCT (identifier, method)) FILTER (WHERE test_status<>'ignored'
                                                                AND exposure_score>={HIGH_RISK}) AS high_risk,
                   count(DISTINCT (identifier, method)) FILTER (WHERE test_status='exploited') AS exploited,
-                  COALESCE(sum(findings_count), 0) AS findings_linked
+                  COALESCE(sum(findings_count) FILTER (WHERE exploration_id IS NOT NULL), 0) AS findings_linked
                 FROM asm_exposures WHERE target_id=$1""", target_id)
             new_drifts = await con.fetchval(
                 "SELECT count(*) FROM asm_drifts WHERE target_id=$1 AND change='added' AND snapshot_id="
@@ -63,7 +84,7 @@ class AsmReader:
 
     async def exposures(self, target_id: int, *, task_id: int | None = None, test_status: str | None = None,
                         asset_type: str | None = None, min_score: int = 0, tech: str | None = None,
-                        q: str = "", limit: int = 100, offset: int = 0) -> dict:
+                        q: str = "", limit: int = 100, offset: int = 0, has_signal: bool = False) -> dict:
         validate_id(target_id, "target_id")
         if task_id is not None:
             validate_id(task_id, "task_id")
@@ -82,18 +103,32 @@ class AsmReader:
             add("x.tech_stack ? ${n}", tech)
         if q:
             add("x.identifier ILIKE ${n}", literal_contains(q))
+        if has_signal:
+            where.append("x.signals <> '[]'::jsonb")
         sql_where = " AND ".join(where)
+        # One task: its own rows. All tasks: one merged row per endpoint.
+        source = ("(SELECT *, ARRAY[exploration_id] AS task_ids FROM asm_exposures)" if task_id is not None
+                  else _MERGED)
         async with self.pool.acquire() as con:
-            total = await con.fetchval(f"SELECT count(*) FROM asm_exposures x WHERE {sql_where}", *args)
+            total = await con.fetchval(f"SELECT count(*) FROM {source} x WHERE {sql_where}", *args)
             rows = await con.fetch(
-                f"SELECT x.*, e.goal AS campaign_goal FROM asm_exposures x "
+                f"SELECT x.*, e.goal AS campaign_goal FROM {source} x "
                 f"LEFT JOIN explorations e ON e.id=x.exploration_id WHERE {sql_where} "
                 f"ORDER BY x.exposure_score DESC, x.id LIMIT ${len(args) + 1} OFFSET ${len(args) + 2}",
                 *args, limit, offset)
             techs = [r["t"] for r in await con.fetch(
                 "SELECT DISTINCT jsonb_array_elements_text(tech_stack) AS t FROM asm_exposures "
                 "WHERE target_id=$1 ORDER BY 1", target_id)]
-        return {"exposures": [_out(r) for r in rows], "total": total, "tech": techs}
+            tasks = [
+                {"id": str(r["id"]), "goal": r["goal"] or ""}
+                for r in await con.fetch(
+                    "SELECT DISTINCT e.id, e.goal FROM asm_exposures x "
+                    "JOIN explorations e ON e.id=x.exploration_id "
+                    "WHERE x.target_id=$1 ORDER BY e.id DESC",
+                    target_id,
+                )
+            ]
+        return {"exposures": [_out(r) for r in rows], "total": total, "tech": techs, "tasks": tasks}
 
     async def snapshots(self, target_id: int, limit: int = 20) -> list[dict]:
         await self.target(target_id)

@@ -1,0 +1,22 @@
+id: dream-stack-trace
+
+info:
+  name: Verbose error with stack trace
+  author: dream
+  severity: low
+  tags: exposure,error
+
+http:
+  - method: GET
+    path:
+      - "{{RootURL}}/%ff"
+      - "{{RootURL}}/api/%00"
+      - "{{RootURL}}/rest/%ff"
+    stop-at-first-match: true
+    matchers-condition: or
+    matchers:
+      - type: regex
+        regex:
+          - '(?m)^\s+at [\w$.<>]+ \('
+          - 'Traceback \(most recent call last\)'
+          - 'java\.lang\.[A-Za-z]+Exception'

@@ -1,0 +1,21 @@
+id: dream-swagger-ui
+
+info:
+  name: API documentation UI exposed
+  author: dream
+  severity: info
+  tags: exposure,api
+
+http:
+  - method: GET
+    path:
+      - "{{RootURL}}/api-docs/"
+      - "{{RootURL}}/swagger-ui.html"
+      - "{{RootURL}}/swagger/index.html"
+    matchers-condition: and
+    matchers:
+      - type: status
+        status: [200]
+      - type: word
+        condition: or
+        words: ["swagger-ui", "SwaggerUIBundle"]

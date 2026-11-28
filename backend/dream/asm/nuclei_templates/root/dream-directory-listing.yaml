@@ -1,0 +1,24 @@
+id: dream-directory-listing
+
+info:
+  name: Directory listing enabled
+  author: dream
+  severity: medium
+  tags: exposure,listing
+
+http:
+  - method: GET
+    path:
+      - "{{RootURL}}/ftp"
+      - "{{RootURL}}/encryptionkeys"
+      - "{{RootURL}}/support/logs"
+      - "{{RootURL}}/backup"
+      - "{{RootURL}}/uploads"
+      - "{{RootURL}}/files"
+    matchers-condition: and
+    matchers:
+      - type: status
+        status: [200]
+      - type: word
+        condition: or
+        words: ["listing directory", "Index of /", "<title>Directory listing"]

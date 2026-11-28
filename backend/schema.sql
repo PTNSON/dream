@@ -332,8 +332,41 @@ CREATE TABLE IF NOT EXISTS asm_drifts (
 );
 CREATE INDEX IF NOT EXISTS idx_asm_drifts_target ON asm_drifts(target_id, snapshot_id DESC);
 
+-- Recon V2: passive header findings and unconfirmed scanner candidates on each exposure.
+ALTER TABLE asm_exposures ADD COLUMN IF NOT EXISTS hygiene JSONB NOT NULL DEFAULT '[]';  -- factor names (asm/headers.py)
+ALTER TABLE asm_exposures ADD COLUMN IF NOT EXISTS signals JSONB NOT NULL DEFAULT '[]';  -- [{tool,id,name,severity,matched_url}]
+-- Periodic scans: NULL interval = off; the API scheduler claims rows whose next_scan_at is due.
+ALTER TABLE asm_targets ADD COLUMN IF NOT EXISTS scan_interval_minutes INT
+    CHECK (scan_interval_minutes IS NULL OR scan_interval_minutes BETWEEN 30 AND 10080);
+ALTER TABLE asm_targets ADD COLUMN IF NOT EXISTS next_scan_at TIMESTAMPTZ;
+CREATE INDEX IF NOT EXISTS idx_asm_targets_due ON asm_targets(next_scan_at) WHERE scan_interval_minutes IS NOT NULL;
+
 -- Links an Exploitation Graph node (intent or finding) to the exposure it works on.
 ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS exposure_id BIGINT REFERENCES asm_exposures(id) ON DELETE SET NULL;
+
+-- A campaign's progress on an exposure is mirrored onto the target's manual-scan row (same
+-- identifier/method), so the Attack Surface inventory shows what campaigns did with it. Same rules
+-- as set_exposure_status: progress never overwrites exploited/ignored; untested only undoes queued/testing.
+CREATE OR REPLACE FUNCTION dream_asm_mirror_status() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    UPDATE asm_exposures m SET
+        test_status = CASE
+            WHEN NEW.test_status = 'exploited' THEN 'exploited'
+            WHEN m.test_status IN ('exploited','ignored') THEN m.test_status
+            WHEN NEW.test_status IN ('queued','testing','tested') THEN NEW.test_status
+            WHEN NEW.test_status = 'untested' AND m.test_status IN ('queued','testing') THEN 'untested'
+            ELSE m.test_status END,
+        findings_count = m.findings_count + GREATEST(NEW.findings_count - OLD.findings_count, 0),
+        updated_at = now()
+    WHERE m.target_id = NEW.target_id AND m.exploration_id IS NULL
+      AND m.identifier = NEW.identifier AND m.method = NEW.method;
+    RETURN NULL;
+END $$;
+DROP TRIGGER IF EXISTS dream_asm_mirror ON asm_exposures;
+CREATE TRIGGER dream_asm_mirror AFTER UPDATE OF test_status, findings_count ON asm_exposures FOR EACH ROW
+    WHEN (NEW.exploration_id IS NOT NULL AND (NEW.test_status IS DISTINCT FROM OLD.test_status
+          OR NEW.findings_count <> OLD.findings_count))
+    EXECUTE FUNCTION dream_asm_mirror_status();
 CREATE INDEX IF NOT EXISTS idx_expnodes_exposure ON exploration_nodes(exposure_id) WHERE exposure_id IS NOT NULL;
 
 -- Manual Reporter/Retester jobs. A running job is never automatically replayed.

@@ -1,0 +1,19 @@
+id: dream-actuator-env
+
+info:
+  name: Spring Boot actuator env exposed
+  author: dream
+  severity: high
+  tags: exposure,springboot
+
+http:
+  - method: GET
+    path:
+      - "{{RootURL}}/actuator/env"
+      - "{{RootURL}}/env"
+    matchers-condition: and
+    matchers:
+      - type: status
+        status: [200]
+      - type: word
+        words: ["propertySources"]

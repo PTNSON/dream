@@ -31,6 +31,22 @@ def _target_base_url(rule: ScopeRule) -> str:
     return "http://" + (rule.value if rule.kind == "host_port" else authority(rule.value))
 
 
+MAX_SIGNALS = 20
+_SIGNAL_FIELDS = ("tool", "id", "name", "severity", "matched_url")
+
+
+def _signals(values) -> list[dict]:
+    """Scanner candidates, deduped by (tool, id) with the first kept; tool output is untrusted text."""
+    if not isinstance(values, (list, tuple)):
+        raise ValueError("signals must be a list")
+    out: dict[tuple, dict] = {}
+    for v in values:
+        if isinstance(v, dict) and isinstance(v.get("tool"), str) and isinstance(v.get("id"), str):
+            clean = {k: str(v.get(k) or "")[:300] for k in _SIGNAL_FIELDS}
+            out.setdefault((clean["tool"], clean["id"]), clean)
+    return list(out.values())[:MAX_SIGNALS]
+
+
 def _names(values, field: str) -> list[str]:
     if not isinstance(values, (list, tuple)) or not all(isinstance(v, str) and v for v in values):
         raise ValueError(f"{field} must be a list of non-empty strings")
@@ -200,11 +216,36 @@ class AsmMixin:
                 "AND status IN ('completed','partial') ORDER BY id DESC LIMIT 1", target_id, before_id)
         return dict(row) if row else None
 
+    async def seed_from_manual_scan(self, target_id: int, max_age_hours: int) -> dict | None:
+        """Copy the target's manual-scan inventory into this campaign when its latest usable manual
+        snapshot finished within max_age_hours, so the campaign starts from it instead of rescanning.
+        Copies start untested (an operator's ignore is kept). Returns {snapshot_id, profile, exposures}
+        or None when there is no fresh manual snapshot."""
+        validate_id(target_id, "target_id")
+        async with self.pool.acquire() as con, con.transaction():
+            snap = await con.fetchrow(
+                "SELECT id, profile FROM asm_snapshots WHERE target_id=$1 AND exploration_id IS NULL "
+                "AND status IN ('completed','partial') AND finished_at > now() - make_interval(hours => $2) "
+                "ORDER BY id DESC LIMIT 1", target_id, max_age_hours)
+            if snap is None:
+                return None
+            result = await con.execute(
+                "INSERT INTO asm_exposures(target_id, exploration_id, snapshot_id, identifier, method, asset_type, "
+                "params, tech_stack, auth_required, exposure_score, risk_factors, source, hygiene, signals, test_status) "
+                "SELECT target_id, $2, snapshot_id, identifier, method, asset_type, params, tech_stack, auth_required, "
+                "exposure_score, risk_factors, source, hygiene, signals, "
+                "CASE WHEN test_status='ignored' THEN 'ignored' ELSE 'untested' END "
+                "FROM asm_exposures WHERE target_id=$1 AND exploration_id IS NULL "
+                "ON CONFLICT (target_id, exploration_id, identifier, method) DO NOTHING",
+                target_id, self.exp_id)
+        return {"snapshot_id": snap["id"], "profile": snap["profile"], "exposures": int(result.split()[-1])}
+
     # ---- exposures ---------------------------------------------------------
 
     async def add_exposure(self, target_id: int, url: str, *, asset_type: str, method: str = "GET",
                            params=(), tech_stack=(), auth_required: bool | None = None,
-                           source: str = "asm_prescan", snapshot_id: int | None = None) -> dict:
+                           source: str = "asm_prescan", snapshot_id: int | None = None,
+                           hygiene=(), signals=()) -> dict:
         """Insert or re-observe an exposure. Re-observation refreshes what was seen and the score but
         never resets test_status, findings_count or the original source. Returns id/score/created."""
         validate_id(target_id, "target_id")
@@ -221,29 +262,34 @@ class AsmMixin:
             raise ValueError("auth_required must be true, false or null")
         identifier = normalize_identifier(url)
         params, tech_stack = _names(params, "params"), _names(tech_stack, "tech_stack")
+        hygiene, signals = _names(hygiene, "hygiene"), _signals(signals)
         async with self.pool.acquire() as con, con.transaction():
             # A re-observation adds knowledge: merge with what is stored, then score the merged view.
             known = await con.fetchrow(
-                "SELECT params, tech_stack, auth_required FROM asm_exposures WHERE target_id=$1 "
+                "SELECT params, tech_stack, auth_required, hygiene, signals FROM asm_exposures WHERE target_id=$1 "
                 "AND exploration_id IS NOT DISTINCT FROM $2 AND identifier=$3 AND method=$4 FOR UPDATE",
                 target_id, self.exp_id, identifier, method)
             if known is not None:
                 params = sorted(set(params) | set(known["params"]))
                 tech_stack = sorted(set(tech_stack) | set(known["tech_stack"]))
                 auth_required = known["auth_required"] if auth_required is None else auth_required
+                hygiene = sorted(set(hygiene) | set(known["hygiene"]))
+                signals = _signals(list(known["signals"]) + signals)
             score, factors = score_exposure(asset_type=asset_type, identifier=identifier,
-                                            auth_required=auth_required, params=params)
+                                            auth_required=auth_required, params=params,
+                                            hygiene=hygiene, signals=signals)
             row = await con.fetchrow(
                 "INSERT INTO asm_exposures(target_id, exploration_id, snapshot_id, identifier, method, "
-                "asset_type, params, tech_stack, auth_required, exposure_score, risk_factors, source) "
-                "VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) "
+                "asset_type, params, tech_stack, auth_required, exposure_score, risk_factors, source, "
+                "hygiene, signals) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) "
                 # Same 4 columns as uq_asm_exposure (NULLS NOT DISTINCT, so manual scans merge too).
                 "ON CONFLICT (target_id, exploration_id, identifier, method) DO UPDATE SET asset_type=EXCLUDED.asset_type, "
                 "params=EXCLUDED.params, tech_stack=EXCLUDED.tech_stack, auth_required=EXCLUDED.auth_required, "
-                "exposure_score=EXCLUDED.exposure_score, risk_factors=EXCLUDED.risk_factors, updated_at=now() "
+                "exposure_score=EXCLUDED.exposure_score, risk_factors=EXCLUDED.risk_factors, "
+                "hygiene=EXCLUDED.hygiene, signals=EXCLUDED.signals, updated_at=now() "
                 "RETURNING id, exposure_score, (xmax = 0) AS created",
                 target_id, self.exp_id, snapshot_id, identifier, method, asset_type, params, tech_stack,
-                auth_required, score, factors, source)
+                auth_required, score, factors, source, hygiene, signals)
         return {"id": row["id"], "identifier": identifier, "exposure_score": row["exposure_score"],
                 "created": row["created"]}
 

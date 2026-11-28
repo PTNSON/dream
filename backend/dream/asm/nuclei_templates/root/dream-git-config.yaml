@@ -1,0 +1,18 @@
+id: dream-git-config
+
+info:
+  name: Git repository config exposed
+  author: dream
+  severity: medium
+  tags: exposure,git
+
+http:
+  - method: GET
+    path:
+      - "{{RootURL}}/.git/config"
+    matchers-condition: and
+    matchers:
+      - type: status
+        status: [200]
+      - type: word
+        words: ["[core]"]

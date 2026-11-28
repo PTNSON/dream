@@ -7,7 +7,10 @@ from urllib.parse import urlsplit
 
 import asyncpg
 
-from dream.asm.prescan import diff_surface, run_prescan, scoped_fetch
+from unittest import mock
+
+from dream import main as dream_main
+from dream.asm.prescan import ManualScanStore, diff_surface, run_prescan, scoped_fetch
 from dream.asm.profiles import list_profiles, load_profile, parse_profile
 from dream.asm.scanner import scan_surface
 from dream.storage import Store
@@ -157,6 +160,62 @@ class PrescanStoreTests(unittest.IsolatedAsyncioTestCase):
         drifts = {(d["change"], urlsplit(d["identifier"]).path) for d in await self.store.list_drifts(self.target)}
         self.assertEqual(drifts, {("added", "/rest/2fa/status"), ("removed", "/metrics")})
         self.assertEqual(second["drifts"], 2)
+
+    async def manual_scan(self):
+        await run_prescan(ManualScanStore(self.pool, {"scope_rules": []}), self.target, BASE, fetch=FakeSite())
+        return await self.manual_scan_rows()
+
+    async def manual_row(self, path):
+        return (await self.manual_scan_rows())[path]
+
+    async def manual_scan_rows(self):
+        async with self.pool.acquire() as con:
+            rows = await con.fetch("SELECT * FROM asm_exposures WHERE exploration_id IS NULL")
+        return {urlsplit(r["identifier"]).path: dict(r) for r in rows}
+
+    async def test_campaign_reuses_fresh_manual_scan_instead_of_rescanning(self):
+        manual = await self.manual_scan()
+        async with self.pool.acquire() as con:
+            await con.execute("UPDATE asm_exposures SET test_status='ignored' WHERE id=$1", manual["/metrics"]["id"])
+            await con.execute("UPDATE explorations SET asm_target_id=$2 WHERE id=$1", self.store.exp_id, self.target)
+        with mock.patch("dream.asm.prescan.run_prescan", side_effect=AssertionError("must not rescan")):
+            await dream_main._prescan(self.store)
+        campaign = {urlsplit(x["identifier"]).path: x for x in await self.store.list_exposures()}
+        self.assertEqual(campaign.keys(), manual.keys())
+        self.assertEqual(campaign["/metrics"]["test_status"], "ignored")
+        self.assertEqual({x["test_status"] for p, x in campaign.items() if p != "/metrics"}, {"untested"})
+        self.assertEqual(campaign["/ftp"]["exposure_score"], manual["/ftp"]["exposure_score"])
+        self.assertEqual(campaign["/ftp"]["snapshot_id"], manual["/ftp"]["snapshot_id"])
+
+    async def test_stale_manual_scan_is_not_reused(self):
+        await self.manual_scan()
+        async with self.pool.acquire() as con:
+            await con.execute("UPDATE asm_snapshots SET finished_at=now() - interval '25 hours'")
+        self.assertIsNone(await self.store.seed_from_manual_scan(self.target, 24))
+        self.assertEqual(await self.store.list_exposures(), [])
+
+    async def test_campaign_progress_is_mirrored_onto_the_manual_row(self):
+        await self.manual_scan()
+        await self.store.seed_from_manual_scan(self.target, 24)
+        campaign = {urlsplit(x["identifier"]).path: x for x in await self.store.list_exposures()}
+        ftp, other = campaign["/ftp"]["id"], campaign["/metrics"]["id"]
+
+        await self.store.set_exposure_status(ftp, "queued")
+        self.assertEqual((await self.manual_row("/ftp"))["test_status"], "queued")
+        await self.store.record_exposure_finding(ftp)
+        row = await self.manual_row("/ftp")
+        self.assertEqual((row["test_status"], row["findings_count"]), ("exploited", 1))
+        async with self.pool.acquire() as con:  # even a direct downgrade of the copy keeps the finding
+            await con.execute("UPDATE asm_exposures SET test_status='tested' WHERE id=$1", ftp)
+        self.assertEqual((await self.manual_row("/ftp"))["test_status"], "exploited")
+
+        await self.store.set_exposure_status(other, "testing")
+        self.assertEqual((await self.manual_row("/metrics"))["test_status"], "testing")
+        await self.store.set_exposure_status(other, "untested")  # blocked worker
+        self.assertEqual((await self.manual_row("/metrics"))["test_status"], "untested")
+        await self.store.set_exposure_status(other, "tested")
+        await self.store.set_exposure_status(other, "untested")
+        self.assertEqual((await self.manual_row("/metrics"))["test_status"], "tested")
 
     async def test_failed_scan_never_raises_and_never_reports_mass_removal(self):
         await run_prescan(self.store, self.target, BASE, fetch=FakeSite())

@@ -1,0 +1,18 @@
+id: dream-prometheus-metrics
+
+info:
+  name: Prometheus metrics exposed
+  author: dream
+  severity: low
+  tags: exposure,metrics
+
+http:
+  - method: GET
+    path:
+      - "{{RootURL}}/metrics"
+    matchers-condition: and
+    matchers:
+      - type: status
+        status: [200]
+      - type: word
+        words: ["# HELP", "# TYPE"]

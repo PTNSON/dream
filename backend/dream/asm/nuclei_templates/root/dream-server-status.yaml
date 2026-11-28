@@ -1,0 +1,18 @@
+id: dream-server-status
+
+info:
+  name: Apache server-status exposed
+  author: dream
+  severity: low
+  tags: exposure,apache
+
+http:
+  - method: GET
+    path:
+      - "{{RootURL}}/server-status"
+    matchers-condition: and
+    matchers:
+      - type: status
+        status: [200]
+      - type: word
+        words: ["Apache Server Status"]

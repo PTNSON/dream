@@ -7,6 +7,15 @@ js_bundles:
   enabled: true
   max_files: 40
 probe_discovered: true
+openapi: true
+# Light candidate scan: tools run only through Dream's scoped recording proxy; hits are
+# unconfirmed signals that raise exposure_score, never findings.
+vuln_scan:
+  enabled: true
+  tools: [nuclei, dalfox, crlfuzz]
+  top_n: 25
+  rate_limit: 10
+  budget_seconds: 240
 probes:
   - {path: /robots.txt, asset_type: exposed_file}
   - {path: /.well-known/security.txt, asset_type: exposed_file}
