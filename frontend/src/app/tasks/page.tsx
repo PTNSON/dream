@@ -23,7 +23,7 @@ const SORT_VALUE: Record<SortKey, (t: Task) => number | string> = {
   state: (t) => taskState(t),
   progress: (t) => (t.goals_total ? (t.goals_met ?? 0) / t.goals_total : 0),
   findings: (t) => t.findings ?? 0,
-  workers: (t) => t.running_workers ?? 0,
+  workers: (t) => t.workers ?? 0,
   runtime: (t) => (t.started_at ? (t.ended_at ? new Date(t.ended_at).getTime() : Date.now()) - new Date(t.started_at).getTime() : -1),
   usage: (t) => (t.usage ? t.usage.input_tokens + t.usage.output_tokens : 0),
   created: (t) => new Date(t.created_at).getTime(),
@@ -161,8 +161,8 @@ export default function TasksPage() {
                       <SeverityCounts counts={task} />
                     </Td>
                     <Td className="whitespace-nowrap text-xs">
-                      <span className={cn("font-mono font-semibold", task.running_workers ? "text-emerald-600" : "text-muted-foreground")}>{task.running_workers ?? 0}</span>
-                      <span className="text-muted-foreground"> running</span>
+                      <span className="font-mono font-semibold">{task.workers ?? "—"}</span>
+                      {task.workers ? <span className="text-muted-foreground"> {task.workers === 1 ? "worker" : "workers"}</span> : null}
                     </Td>
                     <Td className="whitespace-nowrap font-mono text-xs">{runtime(task.started_at, task.ended_at)}</Td>
                     <Td className="whitespace-nowrap">

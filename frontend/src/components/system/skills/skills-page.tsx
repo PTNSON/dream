@@ -27,7 +27,6 @@ export function SkillsPage() {
   const metrics = [
     { label: "Skills installed", value: skills.length, hint: stats ? `${used.length} called at least once` : undefined },
     { label: "Total calls", value: stats ? totalCalls : "—" },
-    { label: "Never used", value: stats ? skills.length - used.length : "—", hint: "not yet loaded by an agent" },
   ];
 
   return (
@@ -35,7 +34,7 @@ export function SkillsPage() {
       <div className="mx-auto max-w-[1200px] space-y-5 px-6 py-6">
         <PageHeader title="Skills" description="Reusable instruction packages that agents can load on demand." />
 
-        <div className="grid grid-cols-3 gap-3">
+        <div className="grid grid-cols-2 gap-3">
           {metrics.map((m) => (
             <Card key={m.label} className="p-4">
               <div className="text-2xl font-semibold tabular-nums">{m.value}</div>
