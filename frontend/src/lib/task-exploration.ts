@@ -1,61 +1,6 @@
 import type { GraphEdge, GraphNode } from "./task-graph";
-import dagre from "@dagrejs/dagre";
 
 export type ExplorationViewEdge = GraphEdge & { taskContext?: boolean };
-
-/** Source-first causal layers; Dagre supplies crossing order, never sink-push hints. */
-export function explorationLayout(nodes: GraphNode[], edges: GraphEdge[]) {
-  const positions = new Map<string, { x: number; y: number }>();
-  if (!nodes.length) return positions;
-  const ids = new Set(nodes.map((n) => n.id));
-  const outgoing = new Map<string, string[]>();
-  for (const edge of edges) {
-    if (!ids.has(edge.src) || !ids.has(edge.dst) || edge.src === edge.dst)
-      continue;
-    outgoing.set(edge.src, [...(outgoing.get(edge.src) ?? []), edge.dst]);
-  }
-  const dag = new dagre.graphlib.Graph();
-  dag.setGraph({ rankdir: "LR", nodesep: 32, ranksep: 100 });
-  dag.setDefaultEdgeLabel(() => ({}));
-  nodes.forEach((n) => dag.setNode(n.id, { width: 252, height: 140 }));
-  const visited = new Set<string>(),
-    visiting = new Set<string>();
-  const visit = (id: string) => {
-    visiting.add(id);
-    for (const next of outgoing.get(id) ?? []) {
-      if (visiting.has(next)) continue; // Back-links remain drawn, not used to rank.
-      dag.setEdge(id, next);
-      if (!visited.has(next)) visit(next);
-    }
-    visiting.delete(id);
-    visited.add(id);
-  };
-  for (const node of nodes) if (!visited.has(node.id)) visit(node.id);
-  const ranks = new Map(nodes.map((n) => [n.id, 0]));
-  for (const id of dagre.graphlib.alg.topsort(dag)) {
-    for (const next of dag.successors(id) ?? [])
-      ranks.set(next, Math.max(ranks.get(next) ?? 0, ranks.get(id)! + 1));
-  }
-  dagre.layout(dag);
-  const layers: string[][] = [];
-  for (const node of nodes) (layers[ranks.get(node.id)!] ??= []).push(node.id);
-  const rows = Math.min(12, Math.max(...layers.map((layer) => layer.length)));
-  let left = 28;
-  for (const layer of layers) {
-    layer.sort((a, b) => dag.node(a).y - dag.node(b).y);
-    const columns = Math.ceil(layer.length / rows);
-    // Broad sibling sets wrap into adjacent columns instead of a 10,000px tower.
-    for (let col = 0; col < columns; col++) {
-      const slice = layer.slice(col * rows, (col + 1) * rows);
-      const top = 28 + (rows - slice.length) * 86;
-      slice.forEach((id, row) =>
-        positions.set(id, { x: left + col * 352, y: top + row * 172 }),
-      );
-    }
-    left += columns * 352;
-  }
-  return positions;
-}
 
 /** View-only contraction of recorded covers relations; raw records stay inspectable. */
 export function foldExploration(

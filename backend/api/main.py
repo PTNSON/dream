@@ -1,16 +1,14 @@
 """Dream dashboard and authenticated agent management/conversation API.
 
-Lives inside backend/ so it reuses the `dream` package directly (Store, graph_overview,
-create_pool) — no duplicated query/coverage logic.
+Lives inside backend/ so it reuses the `dream` package directly (create_pool and the
+storage layer) — no duplicated query/coverage logic.
 
 Run (from /app, i.e. the backend image root):
     python -m api.main                     # serves on 0.0.0.0:8000 (DREAM_API_PORT)
     uvicorn api.main:app --port 8000
 
-Legacy dashboard endpoints:
-    GET /api/health                 -> {"ok": true}
-    GET /api/tasks                  -> [{id, goal, status, rounds, findings, created_at}]
-    GET /api/dashboard?task=<id>    -> Dashboard (see frontend/src/lib/types.ts)
+Health endpoint:
+    GET /api/health                 -> {"ok": true, "services": {...}}
 
 Agent/profile/prompt/binding/MCP/trigger/conversation routes live in api.registry.
 They require DREAM_API_TOKEN. Task creation/admission routes live in api.tasks;
@@ -22,19 +20,15 @@ Weaver-specific orchestration modes are separate work.
 from __future__ import annotations
 
 import os
-import re
 import asyncio
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 
 from dream.config import CONFIG
-from dream.storage import Store, create_pool
-
-_SEVERITIES = {"critical", "high", "medium", "low"}
-_URL_RE = re.compile(r"https?://[^\s,\"']+")
+from dream.storage import create_pool
 
 _pool = None
 
@@ -96,8 +90,6 @@ app.include_router(event_router)
 app.include_router(operation_router)
 from .task_chat import router as task_chat_router
 app.include_router(task_chat_router)
-from .overview import router as overview_router
-app.include_router(overview_router)
 from .interception import router as interception_router
 app.include_router(interception_router)
 from .governance import router as governance_router
@@ -113,11 +105,6 @@ app.add_middleware(
     CORSMiddleware, allow_origins=["http://localhost:8386", "http://127.0.0.1:8386"],
     allow_methods=["GET","POST","PUT","PATCH","DELETE"], allow_headers=["Authorization","Content-Type","Last-Event-ID"]
 )
-
-
-def _target_from_goal(goal: str) -> str | None:
-    m = _URL_RE.search(goal or "")
-    return m.group(0).rstrip(".") if m else None
 
 
 @app.get("/api/health")
@@ -142,93 +129,6 @@ async def health(request: Request):
             services['database'] = 'unavailable'
     ready = all(value in ('running', 'disabled', 'ready') for value in services.values())
     return JSONResponse({'ok':ready,'services':services},status_code=200 if ready else 503)
-
-
-@app.get("/api/tasks")
-async def tasks() -> list[dict]:
-    async with _pool.acquire() as con:
-        rows = await con.fetch(
-            "SELECT e.id, e.goal, e.status, e.round_no, e.created_at, "
-            "  (SELECT count(*) FROM exploration_nodes n "
-            "   WHERE n.exploration_id=e.id AND n.kind='finding') AS findings "
-            "FROM explorations e WHERE NOT e.conversation_only ORDER BY e.id DESC"
-        )
-    return [
-        {
-            "id": r["id"],
-            "goal": r["goal"],
-            "status": r["status"],
-            "rounds": r["round_no"],
-            "findings": r["findings"],
-            "created_at": str(r["created_at"]),
-        }
-        for r in rows
-    ]
-
-
-@app.get("/api/dashboard")
-async def dashboard(task: int | None = None) -> dict:
-    async with _pool.acquire() as con:
-        if task is None:
-            task = await con.fetchval("SELECT id FROM explorations WHERE NOT conversation_only ORDER BY id DESC LIMIT 1")
-            if task is None:
-                raise HTTPException(status_code=404, detail="no tasks yet")
-        trow = await con.fetchrow(
-            "SELECT id, goal, status, round_no FROM explorations WHERE id=$1", task
-        )
-        if trow is None:
-            raise HTTPException(status_code=404, detail=f"task {task} not found")
-        frows = await con.fetch(
-            "SELECT id, payload, created_at FROM exploration_nodes "
-            "WHERE exploration_id=$1 AND kind='finding' ORDER BY id DESC",
-            task,
-        )
-        facts_n = await con.fetchval(
-            "SELECT count(*) FROM exploration_nodes WHERE exploration_id=$1 AND kind='fact'",
-            task,
-        )
-
-    # Reuse the engine's own overview for coverage / exposure count / running workers.
-    overview = await Store(_pool, task).graph_overview()
-    goal_target = _target_from_goal(trow["goal"])
-
-    by_sev = {"critical": 0, "high": 0, "medium": 0, "low": 0}
-    findings = []
-    for r in frows:
-        p = r["payload"] or {}
-        sev = str(p.get("severity", "")).strip().lower()
-        if sev not in _SEVERITIES:
-            sev = "low"  # bucket anything unlabelled so counts stay consistent
-        by_sev[sev] += 1
-        findings.append(
-            {
-                "id": r["id"],
-                "title": p.get("title") or "(untitled)",
-                "severity": sev,
-                "detail": p.get("detail") or "",
-                "target": goal_target,
-                "created_at": str(r["created_at"]),
-            }
-        )
-
-    return {
-        "task": {
-            "id": trow["id"],
-            "goal": trow["goal"],
-            "status": trow["status"],
-            "rounds": trow["round_no"],
-        },
-        "stats": {
-            "findings_total": len(findings),
-            "by_severity": by_sev,
-            "facts": facts_n,
-            "exposures": overview.get("attack_surface", {}).get("total", 0),
-            "coverage": overview.get("coverage", {"in_scope": 0, "tested": 0, "pct": 0.0}),
-            "workers_running": len(overview.get("running_intents", [])),
-            "workers_total": CONFIG.workers,
-        },
-        "findings": findings,
-    }
 
 
 def main() -> None:
