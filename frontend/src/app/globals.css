@@ -10,7 +10,6 @@
   --muted: #f1f2f5;
   --muted-foreground: #5f6470;
   --accent: #eef0f4;
-  --accent-foreground: #0f1115;
   --brand: #4f46e5;
   --brand-hover: #4338ca;
   --brand-foreground: #ffffff;
@@ -18,14 +17,7 @@
   --border: #e3e5ea;
   --input: #ffffff;
   --ring: #6366f1;
-  --success: #059669;
-  --warning: #d97706;
   --danger: #dc2626;
-  --sev-critical: #b91c1c;
-  --sev-high: #ea580c;
-  --sev-medium: #ca8a04;
-  --sev-low: #2563eb;
-  --sev-info: #6b7280;
   color-scheme: light;
 }
 
