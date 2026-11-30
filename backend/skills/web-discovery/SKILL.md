@@ -106,7 +106,7 @@ a finding; record the exact bypass technique in the PoC.
 
 | Found | Record with |
 |---|---|
-| Hidden path/route that exists | `insert_asset(type="endpoint", payload={...})` |
+| Hidden path/route that exists | `register_surface_exposure(url, method, asset_type="endpoint"\|"api_route"\|"exposed_file")` |
 | Hidden parameters on an endpoint | `record_fact(summary, detail)` — list the param names |
 | 403/40x bypass, open-redirect, CRLF that works | `report_finding(...)` with PoC + traffic_refs |
 

@@ -8,7 +8,6 @@ from ..storage.base import literal_contains, validate_id
 HIGH_RISK = 70  # exposure_score at or above this counts as a high-risk surface
 OPERATOR_STATUSES = ("ignored", "untested")
 _ID_KEYS = ("id", "target_id", "exploration_id", "snapshot_id", "previous_snapshot_id")
-_EXPOSURE_FILTERS = ("test_status", "asset_type")
 # "All tasks" view: one row per endpoint. The representative row is the manual-scan row when there is
 # one (else the newest campaign's); status is the furthest any campaign got (an operator ignore on the
 # representative wins) and findings are summed over campaign rows only (manual rows only mirror them).

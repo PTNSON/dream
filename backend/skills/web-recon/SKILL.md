@@ -91,7 +91,7 @@ katana -silent -nc -u http://TARGET -d 3 -jc
 ```
 `-d` depth, `-jc` crawl JS for endpoints, `-ef css,png,jpg,woff` exclude noise,
 `-o endpoints.txt` to save. Lower depth if it runs long. Save discovered endpoints with
-`insert_asset(type="endpoint", ...)`.
+`register_surface_exposure(url, method="GET", asset_type="endpoint")`.
 
 ### jsluice — mine JavaScript
 ```
@@ -99,7 +99,7 @@ jsluice urls app.js
 ```
 Modes: `urls` (endpoints), `secrets` (keys/tokens), `paths`, `query` (params). Download the
 .js first (curl) or point at a crawled file; pipe to `jq` for clean output. A secret found
-here is a finding; a URL is an endpoint asset.
+here is a finding; a URL is a surface exposure (`asset_type="js_route"` or `"endpoint"`).
 
 ## Which tool when
 
@@ -119,13 +119,15 @@ The graph only gets what you write. After each useful run:
 
 | Found | Record with |
 |---|---|
-| Live service / reachable host:port | `insert_asset(type="service", payload={...})` |
-| Endpoint/path (katana, jsluice) | `insert_asset(type="endpoint", payload={...})` |
+| Live web service (in-scope base URL) | `register_surface_exposure(url, asset_type="endpoint", tech_stack=[...])` |
+| Non-web service / reachable host:port | `record_fact(summary, detail, evidence=...)` |
+| Endpoint/path (katana, jsluice) | `register_surface_exposure(url, method, asset_type="endpoint"\|"api_route"\|"js_route", params=[...])` |
 | Stack/CMS/version/WAF/TLS weakness | `record_fact(summary, detail, evidence=...)` |
 | Secret/token in JS | `report_finding(title, detail, severity, poc, traffic_refs=[...])` |
 
-`insert_asset` types are ONLY root_domain|subdomain|ip|service|endpoint — a fingerprint or
-version is a fact, not an asset.
+`register_surface_exposure` takes an in-scope URL; `asset_type` is ONLY
+endpoint|api_route|js_route|api_doc|exposed_file|auth_surface|static_asset. A fingerprint or
+version is a fact, not an exposure.
 
 ## Definition of done → hands off
 
