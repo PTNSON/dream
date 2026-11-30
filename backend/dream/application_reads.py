@@ -206,13 +206,14 @@ class ApplicationReads(GraphReader):
 
     async def report(self,task_id,format='json'):
         validate_id(task_id,'task_id')
-        if format not in ('json','md','summary'):raise ValueError('format must be json, md, or summary')
+        if format not in ('json','md','summary','reports'):raise ValueError('format must be json, md, summary, or reports')
         if format == 'summary':
             async with self._snapshot(task_id) as con:
                 task = await con.fetchrow('SELECT id,goal FROM explorations WHERE id=$1', task_id)
                 findings = await con.fetch(
                     "SELECT id,state,payload->>'severity' AS severity,payload->>'title' AS title,"
-                    "payload->>'summary' AS summary,payload->>'detail' AS detail FROM exploration_nodes "
+                    "payload->>'summary' AS summary,payload->>'detail' AS detail,"
+                    "payload->>'poc' AS poc FROM exploration_nodes "
                     "WHERE exploration_id=$1 AND kind='finding' AND state='confirmed' ORDER BY id DESC", task_id)
                 coverage = await Store(_ConnectionPool(con), task_id)._coverage(con)
             return report.render_summary(dict(task), coverage, [dict(finding) for finding in findings])
@@ -221,7 +222,7 @@ class ApplicationReads(GraphReader):
         async with self.pool.acquire() as con,con.transaction(isolation='repeatable_read'):
             if not await con.fetchval('SELECT EXISTS(SELECT 1 FROM explorations WHERE id=$1 AND NOT conversation_only)',task_id):raise GraphNotFound('task not found')
             data=await Store(_ConnectionPool(con),task_id).report_data()
-        return data if format=='json' else report.render(data,'md')
+        return data if format=='json' else report.render(data,format)
 
     async def artifact(self,task_id,path):
         from .config import CONFIG

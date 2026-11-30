@@ -20,11 +20,11 @@ documented CLI, flags, and wordlists instead of hand-rolling curl/python loops.
 Choosing a tool: WebRequest is your DEFAULT for targeted HTTP work — fetching a page, sending a \
 crafted request (GET/POST/PUT/DELETE), an auth or session flow, a payload in a header/body/param, \
 or CONFIRMING a specific vulnerability. It runs in-process, is fast, is recorded as evidence, and \
-is NOT killed at the 300s shell timeout, so prefer it over curl for individual requests. Use Bash \
+is NOT killed at the shell command timeout, so prefer it over curl for individual requests. Use Bash \
 with a matching skill (boundary 4) for BREADTH — fuzzing many paths/params or a broad \
 vulnerability scan — and ALWAYS bound such runs (scoped templates/wordlists, rate limit, an \
-internal -maxtime/timeout well under 300s), because Bash commands are killed at 300s and lose \
-their output. Prove, don't scan: confirm a hypothesis with a few WebRequest calls rather than \
+internal -maxtime/timeout well under the shell command timeout), because Bash commands are killed \
+when that timeout elapses and lose their output. Prove, don't scan: confirm a hypothesis with a few WebRequest calls rather than \
 launching a scanner at a single known target.
 
 Write results back immediately as you discover them. Results count only once saved in the graph; do \

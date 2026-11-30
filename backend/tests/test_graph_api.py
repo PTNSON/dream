@@ -73,10 +73,10 @@ class GraphApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(str(self.oiid),nodes)
         for node in nodes.values(): self.assertNotIn('payload',node)
 
-    async def test_report_summary_is_bounded_and_only_lists_confirmed_findings_by_severity(self):
+    async def test_report_summary_shows_full_detail_and_only_lists_confirmed_findings_by_severity(self):
         from dream.application_reads import ApplicationReads
 
-        await self.store.report_finding(self.iid, 'Low priority item', 'Short overview', 'low', poc='fixture payload')
+        await self.store.report_finding(self.iid, 'Low priority item', 'Short overview\n\nSecond paragraph', 'low', poc='fixture payload')
         await self.store.report_finding(self.iid, 'High priority item', 'Important observation. ' * 100, 'high')
         dismissed = await self.store.report_finding(self.iid, 'Dismissed item', 'Old observation', 'critical')
         await self.exec("UPDATE exploration_nodes SET state='dismissed' WHERE id=$1", dismissed)
@@ -86,9 +86,18 @@ class GraphApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('**Confirmed findings:** 2', summary)
         self.assertLess(summary.index('High priority item'), summary.index('Low priority item'))
         self.assertNotIn('Dismissed item', summary)
-        self.assertNotIn('fixture payload', summary)
+        self.assertIn('**PoC:**\n\n```\nfixture payload\n```', summary)
         self.assertNotIn('## Facts', summary)
-        self.assertLess(len(summary), 1000)
+        self.assertIn(('Important observation. ' * 100).strip(), summary)   # detail is not truncated
+        self.assertNotIn('…', summary)
+        self.assertIn('Short overview', summary)
+        self.assertNotIn('Second paragraph', summary)   # stops at the first line break
+        from dream import report
+        lead = report.render_summary({'id': 1, 'goal': ''}, {'tested': 0, 'in_scope': 0, 'pct': 0}, [
+            {'id': 9, 'state': 'confirmed', 'severity': 'high', 'title': 'Metrics exposed',
+             'detail': 'The endpoint is public. Anyone can harvest:\n- memory\n- routes'}])
+        self.assertIn('Anyone can harvest... (see the finding for full details)', lead)
+        self.assertNotIn('- memory', lead)
         self.assertIn('fixture payload', await reads.report(self.a, 'md'))
 
     async def test_node_focus_and_filters_are_task_local_and_cursors_reject_context_switch(self):

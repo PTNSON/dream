@@ -322,6 +322,44 @@ class RegistryPostgresTests(unittest.IsolatedAsyncioTestCase):
         async with self.pool.acquire() as con:
             self.assertEqual(await con.fetchval('SELECT state FROM registry_jobs'),'completed')
 
+    async def test_reporter_loads_owasp_skill_and_writes_category_in_report(self):
+        from dream import reporter, report
+        cfg = await self.reg.get('reporter')
+        self.assertIn('skill', cfg['tools'])
+        self.assertEqual(cfg['skills'], ['owasp-top10-2025'])
+        # Probe-capable skills and MCP stay forbidden for the reporter.
+        with self.assertRaisesRegex(ValueError, 'knowledge-only'):
+            await self.reg.bindings('reporter', BindingsInput(tools=cfg['tools'], skills=['web-exploit']))
+        # An install seeded before this skill existed receives the binding once.
+        async with self.pool.acquire() as con:
+            await con.execute("DELETE FROM registry_agent_skills WHERE agent_key='reporter'")
+            await con.execute("DELETE FROM registry_seed_flags WHERE key='reporter-owasp-skill-v1'")
+        await self.reg.seed()
+        self.assertEqual((await self.reg.get('reporter'))['skills'], ['owasp-top10-2025'])
+        fid = await self.store.report_finding(0, 'sqli login bypass', severity='critical')
+        body = '## 1. Overview\n**OWASP Category:** A05:2025 – Injection\n\nSQLi in login.'
+        model = ScriptedChatModel(responses=[
+            AIMessage(content='', tool_calls=[{'name': 'skill', 'args': {}, 'id': 'list'}]),
+            AIMessage(content='', tool_calls=[{'name': 'skill', 'args': {'name': 'owasp-top10-2025'}, 'id': 'skill'}]),
+            AIMessage(content='', tool_calls=[{'name': 'skill', 'args': {'name': 'owasp-top10-2025',
+                                               'reference': 'references/A05.md'}, 'id': 'ref'}]),
+            AIMessage(content='', tool_calls=[{'name': 'update_finding_report', 'id': 'save', 'args': {
+                'finding_id': fid, 'report_markdown': body, 'evidence_version': 0}}]),
+            AIMessage(content='Saved.')])
+        with patch('dream.agents.reporter.get_model', return_value=model):
+            await reporter.synthesize_finding_report(self.store, fid)
+        self.assertIn('skill', model.bound_tools)
+        seen = str(model.seen_messages)
+        self.assertIn('Knowledge-only skill', seen)
+        self.assertIn('Injection', seen)
+        # Nothing besides the report text is stored for the classification.
+        self.assertNotIn('owasp', (await self.store.get_finding(fid))['payload'])
+        data = await self.store.report_data()
+        md = report.render_reports(data)
+        self.assertIn('| A05:2025 – Injection | 1 | 0 | 0 | 0 | 1 |', md)
+        self.assertEqual(md.count('**OWASP Category:** A05:2025 – Injection'), 1)
+        self.assertNotIn('Category summary', report.render_markdown(data))
+
     async def test_engine_runs_reporter_trigger_without_duplicate_legacy_auto_report(self):
         from dream.engine import engine as engine_module
         await self.reg.trigger('reporter',TriggerInput(event='finding.created',message='Document'))

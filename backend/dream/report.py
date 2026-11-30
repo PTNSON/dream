@@ -20,6 +20,71 @@ def _sev(f: dict) -> str:
 _SEVERITY_ORDER = ('critical', 'high', 'medium', 'low', 'info', 'unspecified')
 
 
+def _level(f: dict) -> str:
+    level = _sev(f)
+    return level if level in _SEVERITY_ORDER else 'unspecified'
+
+
+def _by_severity(findings: list[dict]) -> list[dict]:
+    """Most severe first; ties keep the oldest finding first."""
+    return sorted(findings, key=lambda f: (_SEVERITY_ORDER.index(_level(f)), f.get('id', 0)))
+
+
+# The reporter writes e.g. "**OWASP Category:** A05:2025 – Injection" in its Overview after
+# reading the OWASP skill. Nothing is stored separately: the category is read back from the
+# saved report text, so no category list is hard-coded here.
+_OWASP_LINE = re.compile(r'\*\*OWASP Category:\*\*[ \t]*(A[ \t]*\d{1,2})([^\n]*)', re.I)
+
+
+def owasp_category(f: dict) -> tuple[str, str] | None:
+    """(code, label) from the finding's saved report, e.g. ('A05', 'A05:2025 – Injection')."""
+    report = f.get('report')
+    match = _OWASP_LINE.search(report) if isinstance(report, str) else None
+    if not match:
+        return None
+    code = re.sub(r'\s+', '', match[1]).upper()
+    label = (code + match[2]).strip().strip('*').strip()
+    return code, label
+
+
+def render_owasp_summary(findings: list[dict]) -> list[str]:
+    """OWASP category × severity table over confirmed findings; only categories that occur."""
+    confirmed = [f for f in findings if f.get('state') == 'confirmed']
+    levels = ['critical', 'high', 'medium', 'low']
+    levels += [lvl for lvl in ('info', 'unspecified') if any(_level(f) == lvl for f in confirmed)]
+    rows: dict[str, Counter] = {}
+    labels: dict[str, str] = {}
+    unclassified = Counter()
+    for f in confirmed:
+        category = owasp_category(f)
+        if category is None:
+            unclassified[_level(f)] += 1
+            continue
+        code, label = category
+        labels.setdefault(code, label)
+        rows.setdefault(code, Counter())[_level(f)] += 1
+
+    def row(label: str, counts: Counter) -> str:
+        label = label.replace('|', '\\|')
+        return '| ' + ' | '.join([label] + [str(counts[lvl]) for lvl in levels]
+                                 + [str(sum(counts.values()))]) + ' |'
+
+    years = {m[1] for m in (re.search(r':(\d{4})', label) for label in labels.values()) if m}
+    header = f'OWASP {years.pop()}' if len(years) == 1 else 'OWASP category'
+    total = Counter(unclassified)
+    for counts in rows.values():
+        total.update(counts)
+    out = ['## Category summary', '',
+           f'| {header} | ' + ' | '.join(lvl.title() for lvl in levels) + ' | Total |',
+           '|---|' + '---:|' * (len(levels) + 1)]
+    out += [row(labels[code], rows[code])
+            for code in sorted(rows, key=lambda c: (int(re.sub(r'\D', '', c) or 0), c))]
+    if unclassified:
+        out.append(row('Unclassified', unclassified))
+    out += [row('**Total**', total), '']
+    return out
+
+
 def _excerpt(value: str | None, limit: int) -> str:
     text = (value or '').strip()
     # Prefer the opening paragraph and stop before any fenced evidence.
@@ -55,9 +120,18 @@ def render_summary(task: dict, coverage: dict, findings: list[dict]) -> str:
     for index, finding in enumerate(confirmed, start=1):
         title = _excerpt(finding.get('title'), 200) or f"Finding #{finding['id']}"
         out += [f"### {index}. [{severity(finding).upper()}] {title} (#{finding['id']})", '']
-        detail = _excerpt(finding.get('summary') or finding.get('detail'), 320)
+        # Worker's summary/detail up to its first line break (no character limit). A line that ends
+        # with ':' introduces content on the following lines, so mark it as continued.
+        detail = (finding.get('summary') or finding.get('detail') or '').strip().split('\n', 1)[0].strip()
+        if detail.endswith(':'):
+            detail = detail[:-1].rstrip() + '... (see the finding for full details)'
         if detail and detail != title:
             out += [detail, '']
+        # The worker's proof of concept, verbatim, in a fence longer than any backtick run inside it.
+        poc = str(finding.get('poc') or '').strip()
+        if poc:
+            fence = '`' * max(3, 1 + max((len(m) for m in re.findall(r'`+', poc)), default=0))
+            out += ['**PoC:**', '', fence, poc, fence, '']
     return '\n'.join(out).rstrip() + '\n'
 
 
@@ -188,5 +262,36 @@ def render_markdown(data: dict) -> str:
     return "\n".join(out)
 
 
+def render_reports(data: dict) -> str:
+    """Only the agent-synthesized per-finding reports (the 'Generate detailed reports' output)."""
+    t = data["task"]
+    out: list[str] = [f"# Task #{t['id']} — Detailed finding reports", ""]
+    out.append(f"- **Objective:** {t.get('goal','')}")
+    out.append("")
+    reported = _by_severity([f for f in data["findings"]
+                             if isinstance(f.get("report"), str) and f["report"].strip()])
+    if not reported:
+        out.append("_No generated reports yet. Use “Generate detailed reports” first._")
+        return "\n".join(out)
+    out.extend(render_owasp_summary(reported))
+    for f in reported:
+        out.append(f"## #{f['id']} — {f.get('title','(untitled)')}")
+        out.append("")
+        out.append(f"- **Severity:** {_sev(f)}")
+        out.append(f"- **State:** {f.get('state','')}")
+        if f.get('report_status') == 'stale':
+            out.extend(["", "> **Report needs regeneration:** bound evidence changed after this report was written. "
+                        "The text below is preserved historical content."])
+        elif f.get('report_status') == 'unversioned':
+            out.extend(["", "> **Report evidence version unknown:** this report has not been verified against the "
+                        "current bound evidence. Regenerate it before treating it as current."])
+        out.extend(["", f["report"], ""])
+    return "\n".join(out)
+
+
 def render(data: dict, fmt: str = "md") -> str:
-    return render_json(data) if fmt == "json" else render_markdown(data)
+    if fmt == "json":
+        return render_json(data)
+    if fmt == "reports":
+        return render_reports(data)
+    return render_markdown(data)

@@ -58,7 +58,7 @@ async def report(task_id:int,request:Request,format:str='json',download:bool=Fal
     content=json.dumps(jsonable_encoder(data),ensure_ascii=False) if format=='json' else data
     headers={'Cache-Control':'no-store'}
     if download:
-        filename = f'report-{task_id}-summary.md' if format == 'summary' else f'report-{task_id}.{format}'
+        filename = ({'summary':f'report-{task_id}-summary.md','reports':f'report-{task_id}-detailed.md'}).get(format, f'report-{task_id}.{format}')
         headers['Content-Disposition'] = f'attachment; filename="{filename}"'
     return Response(content,media_type='application/json' if format=='json' else 'text/markdown',headers=headers)
 

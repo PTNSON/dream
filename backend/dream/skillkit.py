@@ -30,6 +30,11 @@ class Skill:
     license: str = ""
     compatibility: str = ""
     mcps: tuple[str, ...] = ()
+    kind: str = ""   # "knowledge" = instructions/references only, no scripts or probing
+
+    @property
+    def knowledge_only(self) -> bool:
+        return self.kind == "knowledge" and not self.mcps
 
 
 def parse_skill_markdown(text: str) -> tuple[dict, str]:
@@ -77,6 +82,7 @@ def load_dir(skills_dir: str) -> list[Skill]:
             license=str(meta.get("license") or ""),
             compatibility=str(meta.get("compatibility") or ""),
             mcps=tuple(m for m in mcps if isinstance(m, str)) if isinstance(mcps, list) else (),
+            kind=str(meta.get("kind") or ""),
         ))
     return out
 
@@ -94,7 +100,11 @@ def get_registry(skills_dir: str) -> list[Skill]:
 # Registry assignments take effect at invocation time; seeding preserves edits.
 DEFAULT_SKILL_VISIBILITY: dict[str, list[str]] = {
     "worker": ["api-recon", "web-recon", "web-discovery", "web-scan", "web-exploit"],
+    "reporter": ["owasp-top10-2025"],
 }
+
+# Roles without shell/probe tools may only receive knowledge-only skills.
+KNOWLEDGE_ONLY_ROLES = ("reporter",)
 
 
 def visible_for(agent_key: str) -> list[str]:

@@ -50,7 +50,10 @@ def make_skill_tools(store, agent_key: str, skill_names: list[str], unlock=None)
             result = unlock(unlocked)
             if isinstance(result, (list, tuple)):
                 revealed = result
-        if revealed:
+        if s.knowledge_only:
+            note = ('Knowledge-only skill: apply these instructions directly; there are no scripts to run. '
+                    'Read supporting documents with skill(name, reference="references/<file>.md") only when needed.')
+        elif revealed:
             note = (f'Unlocked MCP tools: {", ".join(revealed)}. USE these tools now — do not '
                     'reimplement them with the Bash tool. Call them with a single "payload" '
                     'argument: a JSON string of their named arguments, e.g. {"url": "..."}. '

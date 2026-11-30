@@ -178,6 +178,12 @@ class Registry:
                     for key in ('recon', 'discovery', 'exploit', 'scan'):
                         await con.execute("INSERT INTO registry_agent_skills SELECT 'worker',$1 WHERE EXISTS(SELECT 1 FROM registry_agents WHERE key='worker') ON CONFLICT DO NOTHING", f'web-{key}')
                     await con.execute("INSERT INTO registry_seed_flags VALUES('pentest-groups-v1')")
+                # Bind the knowledge-only OWASP classification skill to the reporter once per
+                # install (fresh installs get it from visible_for when the agent row is created).
+                if not await con.fetchval("SELECT EXISTS(SELECT 1 FROM registry_seed_flags WHERE key='reporter-owasp-skill-v1')"):
+                    for name in skillkit.visible_for('reporter'):
+                        await con.execute("INSERT INTO registry_agent_skills SELECT 'reporter',$1 WHERE EXISTS(SELECT 1 FROM registry_agents WHERE key='reporter') ON CONFLICT DO NOTHING", name)
+                    await con.execute("INSERT INTO registry_seed_flags VALUES('reporter-owasp-skill-v1')")
                 # One-time cleanup for installs seeded before the MCP→CLI migration:
                 # drop the pentest MCP servers and their worker bindings. The web-*
                 # skill bindings above stay; only the dead MCP rows go.
@@ -304,7 +310,8 @@ class Registry:
         return await self.get(key)
 
     async def bindings(self, key, data: BindingsInput):
-        names = {s.name for s in skillkit.get_registry(CONFIG.skills_dir)}
+        installed = {s.name: s for s in skillkit.get_registry(CONFIG.skills_dir)}
+        names = set(installed)
         if set(data.skills) - names:
             raise ValueError('skill is not installed on this backend')
         selected_tools = sorted(set(data.tools) | ({'skill'} if data.skills else set()))
@@ -316,8 +323,11 @@ class Registry:
                 rows = await con.fetch('SELECT name,roles FROM registry_tools WHERE name=ANY($1::text[]) AND enabled', selected_tools)
                 if set(selected_tools) != {r['name'] for r in rows} or any(agent['role'] not in r['roles'] for r in rows):
                     raise ValueError('tool missing, disabled or unavailable to this agent role')
-                if agent['role'] in ('goals', 'reporter', 'mainagent') and (data.skills or data.mcp):
+                if agent['role'] in ('goals', 'mainagent') and (data.skills or data.mcp):
                     raise ValueError('this role cannot receive probe-capable skills or MCP servers')
+                if agent['role'] in skillkit.KNOWLEDGE_ONLY_ROLES and (
+                        data.mcp or any(not installed[name].knowledge_only for name in data.skills)):
+                    raise ValueError('this role can only receive knowledge-only skills and no MCP servers')
                 servers = await con.fetch('SELECT key FROM registry_mcp WHERE key=ANY($1::text[]) AND enabled', data.mcp)
                 if set(data.mcp) != {r['key'] for r in servers}:
                     raise ValueError('enabled MCP server not found')

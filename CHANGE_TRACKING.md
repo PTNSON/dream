@@ -2,6 +2,23 @@
 
 Tài liệu này ghi lại mục tiêu, quyết định và kết quả kiểm chứng để người và AI tiếp tục công việc có ngữ cảnh. Đọc file này cùng hướng dẫn dự án trước khi sửa code. Sau mỗi thay đổi có ý nghĩa, thêm một mục mới: ngày, mục tiêu, file đã sửa, cách xử lý, kiểm thử và kết quả, giới hạn hoặc việc còn lại. Không đánh dấu hoàn thành khi chưa kiểm chứng; không ghi mật khẩu, token hoặc dữ liệu nhạy cảm. File này chỉ là nhật ký, không thay thế Git hay kiểm thử.
 
+## 2026-11-30 — Report: phân loại OWASP Top 10:2025 và bảng tổng hợp
+
+- **Mục tiêu:** CHỈ bản "Download reports" (format `reports`, sinh sau "Generate detailed reports") có bảng "Category summary" (nhóm OWASP × Critical/High/Medium/Low/Total) ở đầu và findings xếp từ nặng đến nhẹ; báo cáo mỗi finding theo khung 5 mục (Overview, Impact, PoC, Root Cause, Remediation). Summary preview, Full Markdown, JSON và frontend giữ nguyên như cũ (kể cả `From intent`).
+- **Quyết định:** KHÔNG lưu phân loại OWASP vào DB và KHÔNG gán cứng danh sách nhóm trong code. Reporter đọc skill rồi tự ghi dòng `**OWASP Category:** A05:2025 – Injection` ở đầu Overview; `report.py` đọc lại dòng này từ chữ báo cáo đã lưu (`payload.report`, có sẵn) để đếm. Bảng chỉ hiện nhóm có finding; không có dòng hợp lệ → "Unclassified". OWASP đổi phiên bản chỉ cần sửa/thay skill.
+- **Skill mới** `backend/skills/owasp-top10-2025/`: `SKILL.md` (bảng 10 nhóm + luật chọn theo root cause + định dạng dòng bắt buộc) và `references/A01..A10.md` rất ngắn, không CWE. Frontmatter `kind: knowledge` = chỉ kiến thức, không script/MCP.
+- **Code:** `report.py` thêm `owasp_category()` (regex trên chữ báo cáo) và `render_owasp_summary`, chỉ dùng trong `render_reports` (kèm sắp xếp theo severity); `render_summary`/`render_markdown` và `application_reads.py` giữ nguyên bản gốc; `prompts/reporter.py` bắt buộc load skill phân loại được gán, khung 5 mục, không tự viết Severity/State. `tools/reporter.py` và `storage/report.py` giữ nguyên như trước.
+- **Registry/runtime:** reporter được nhận skill *knowledge-only* (vẫn cấm skill có script và MCP); `skill` tool đăng ký cho role reporter; seed flag `reporter-owasp-skill-v1` gán skill cho DB đã cài.
+- **Giới hạn:** prompt reporter trong DB đã seed **không** tự cập nhật — cần thêm revision mới = `REPORTER_SYSTEM`, build lại image và chạy lại "Generate detailed reports". Agent gõ sai định dạng dòng OWASP thì finding rơi vào "Unclassified" (không kiểm tra lúc lưu).
+- **Kiểm chứng:** `test_owasp_report` (5 test không DB) pass. Test có DB (`test_registry.test_reporter_loads_owasp_skill_and_writes_category_in_report`, `test_reporter`) đã cập nhật nhưng **chưa chạy lại** sau khi đổi hướng; 2 lỗi trước đó trong `test_application_api` chưa điều tra.
+
+## 2026-11-30 — Task report (summary): hiện đầy đủ detail của finding
+
+- **Mục tiêu:** khung "Task report"/Download/Copy summary không cắt mô tả finding thành "…" nữa.
+- **Sửa:** `report.py::render_summary` hiện nguyên văn `summary` (nếu có) hoặc `detail` của worker, thay cho `_excerpt(..., 320)` (chỉ lấy đoạn đầu, cắt 320 ký tự). Tiêu đề finding vẫn dùng `_excerpt` như cũ.
+- **Test:** `test_graph_api.test_report_summary_shows_full_detail_...` đổi từ kiểm tra "bản tóm tắt < 1000 ký tự" sang kiểm tra detail không bị cắt (chưa chạy lại, cần PostgreSQL). Đã kiểm tra thủ công với finding #3235 (task 65): đủ 1153 ký tự, không còn "…".
+- **Lưu ý:** cần build lại image để giao diện thấy thay đổi.
+
 ## 2026-11-06 — Tasks workspace: theo dõi Planner/Worker và graph
 
 - **Sửa cách hiểu agent theo source Weaver:** thay các mục Round 1/Round 2 bằng đúng một `Planner · Situation assessment`, gộp cả goal initialization và mọi lượt Planner. Mỗi worker intent cũng chỉ có một mục gộp run/settlement. Bỏ nhóm Goals/Reports và kiểu chọn nền tối tự đề xuất; dùng bốn nhóm Main Agent/Planner/System audit/Workers và nhật ký tool/model gọn như Weaver. Run ID/phase kỹ thuật nằm trong bản ghi gốc. Thêm API read-only `agent-history` để phân trang/metering luồng gộp đúng, không đổi engine hoặc tạo thêm agent. 7 backend workspace tests + 14 frontend bridge/state tests passed, TypeScript passed; Playwright xác nhận Planner chứa runs 11/12/15, Worker #18 chứa 13/14, Main Agent đọc đúng hội thoại, mobile không tràn và không phát sinh API writes. Mục này thay thế thiết kế nav nền tối và chia phiên vật lý ở bản thử ngay trước.

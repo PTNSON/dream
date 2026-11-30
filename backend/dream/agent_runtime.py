@@ -100,7 +100,8 @@ async def seed_catalog(pool):
     async def skill(name: str = '', reference: str = ''):
         """List or load assigned on-disk skills."""
         return {}
-    for role in ('planner','worker','retester','custom'):
+    # reporter receives only knowledge-only skills (enforced in Registry.bindings and _graph).
+    for role in ('planner','worker','retester','custom','reporter'):
         await register_tools(pool, role, [StructuredTool.from_function(coroutine=skill, name='skill')])
 
 
@@ -211,7 +212,12 @@ class RuntimeAgent:
             selected += tools.make_custom_tools(self.store, None, self.workdir, custom)
         available_tools = []
         gate = DeferredGate([])
-        if cfg['role'] not in ('reporter','goals','mainagent'):
+        if cfg['role'] in skillkit.KNOWLEDGE_ONLY_ROLES and 'skill' in cfg['tools']:
+            # No MCP, no scripts: only knowledge skills (e.g. OWASP classification for reporter).
+            knowledge = [s.name for s in skillkit.get_registry(CONFIG.skills_dir)
+                         if s.name in cfg['skills'] and s.knowledge_only]
+            selected += tools.make_skill_tools(self.store, self.key, knowledge)
+        elif cfg['role'] not in ('reporter','goals','mainagent'):
             from .mcp_runtime import attach
             from .execution import actions_allowed
             wanted = set(cfg['skills']) if 'skill' in cfg['tools'] else set()
