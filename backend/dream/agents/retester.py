@@ -1,7 +1,6 @@
 """Retester agent — re-verifies ONE finding. Runs on demand, outside the worker pool."""
 from __future__ import annotations
 
-from langgraph.prebuilt import create_react_agent
 
 from .. import tools
 from ..llm import get_model

@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 
-from .registry import Registry
 from .recovery import TaskOwner, TaskBusy, current_owner
 from .storage import Store
 from .execution import execution_scope

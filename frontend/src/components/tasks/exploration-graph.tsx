@@ -10,7 +10,7 @@ import { BrainCircuit, Bug, Compass, FlaskConical, Flag, Layers, Lightbulb, Maxi
 import { Button, Card, Empty, ErrorText } from "@/components/ui";
 import { taskNodeTitle } from "@/lib/task-types";
 import type { GraphNode } from "@/lib/task-graph";
-import { explorationView, foldExploration, type ExplorationViewEdge } from "@/lib/task-exploration";
+import { explorationView, foldExploration } from "@/lib/task-exploration";
 import { cn } from "@/lib/utils";
 import { kindLabel, nodeColors, useTaskGraph } from "./graph-shared";
 import { Inspector } from "./inspector";

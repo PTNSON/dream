@@ -11,6 +11,24 @@ WORKDIR /opt/dream-browser
 COPY browser/package.json browser/package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
 
+# Go-built tools are compiled in their own stage (same Kali base, so glibc matches) and only
+# the binaries are copied into the runtime image: the Go toolchain, gcc and headers (~340 MB)
+# are build-time only and never used by agents at runtime.
+FROM kalilinux/kali-rolling AS go-tools
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates git golang-go gcc libc6-dev libtree-sitter-dev \
+    && rm -rf /var/lib/apt/lists/*
+# jsluice needs cgo + tree-sitter headers; nomore403 builds from source (no upstream binary).
+RUN go install github.com/dwisiswant0/crlfuzz/cmd/crlfuzz@latest \
+    && go install github.com/assetnote/kiterunner/cmd/kiterunner@latest \
+    && CGO_ENABLED=1 go install github.com/BishopFox/jsluice/cmd/jsluice@latest \
+    && git clone --depth 1 https://github.com/devploit/nomore403 /src/nomore403 \
+    && cd /src/nomore403 && go build -o /root/go/bin/nomore403 . \
+    && mkdir -p /out \
+    && cp /root/go/bin/crlfuzz /root/go/bin/jsluice /root/go/bin/nomore403 /out/ \
+    && cp /root/go/bin/kiterunner /out/kr
+
 FROM kalilinux/kali-rolling
 
 ENV PYTHONUNBUFFERED=1 \
@@ -24,16 +42,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         dnsutils iputils-ping netcat-openbsd whois nmap \
         python3 python3-pip python-is-python3 \
         ffuf nuclei sqlmap nikto katana httpx-toolkit dalfox arjun wafw00f dirb \
-        whatweb testssl.sh golang-go gcc libc6-dev libtree-sitter-dev \
+        whatweb testssl.sh \
     && rm -rf /var/lib/apt/lists/*
 
-# Go-built tools via the module proxy (jsluice needs cgo + tree-sitter headers).
-RUN go install github.com/dwisiswant0/crlfuzz/cmd/crlfuzz@latest \
-    && go install github.com/assetnote/kiterunner/cmd/kiterunner@latest \
-    && CGO_ENABLED=1 go install github.com/BishopFox/jsluice/cmd/jsluice@latest \
-    && cp /root/go/bin/crlfuzz /root/go/bin/jsluice /usr/local/bin/ \
-    && mv /root/go/bin/kiterunner /usr/local/bin/kr \
-    && rm -rf /root/go
+# Go-built tools (crlfuzz, kr, jsluice, nomore403) compiled in the go-tools stage.
+COPY --from=go-tools /out/ /usr/local/bin/
 
 # Single-file tools from git; no packaged binaries upstream.
 RUN git clone --depth 1 https://github.com/defparam/smuggler /opt/smuggler \
@@ -44,7 +57,6 @@ RUN git clone --depth 1 https://github.com/defparam/smuggler /opt/smuggler \
     && ln -s /opt/corsy/corsy.py /usr/local/bin/corsy \
     && git clone --depth 1 https://github.com/vladko312/SSTImap /opt/sstimap \
     && git clone --depth 1 https://github.com/devploit/nomore403 /opt/nomore403 \
-    && cd /opt/nomore403 && go build -o /usr/local/bin/nomore403 . \
     && chmod +x /opt/smuggler/smuggler.py /opt/openredirex/openredirex.py /opt/corsy/corsy.py
 
 # jwt_tool has no reliable Kali package; install upstream and expose the binary.
