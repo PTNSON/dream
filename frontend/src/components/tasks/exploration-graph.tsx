@@ -7,7 +7,7 @@ import {
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { BrainCircuit, Bug, Compass, FlaskConical, Flag, Layers, Lightbulb, Maximize2, Minimize2, RefreshCw, Scan, Target } from "lucide-react";
-import { Button, Card, Checkbox, Empty, ErrorText } from "@/components/ui";
+import { Button, Card, Empty, ErrorText } from "@/components/ui";
 import { taskNodeTitle } from "@/lib/task-types";
 import type { GraphNode } from "@/lib/task-graph";
 import { explorationView, foldExploration, type ExplorationViewEdge } from "@/lib/task-exploration";
@@ -173,8 +173,9 @@ export function ExplorationGraph({ id }: { id: string }) {
   const [nodes, setNodes, onNodesChange] = useNodesState<AnyFlowNode>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<FlowEdge>([]);
   const [expanded, setExpanded] = useState(false);
-  const [showContext, setShowContext] = useState(false);
-  const [foldHistory, setFoldHistory] = useState(true);
+  // UI toggles removed; the graph keeps the previous defaults (grouped history, no context edges).
+  const showContext = false;
+  const foldHistory = true;
   const [flow, setFlow] = useState<ReactFlowInstance<AnyFlowNode, FlowEdge> | null>(null);
 
   const complete = resource.data?.complete ?? false;
@@ -331,8 +332,6 @@ export function ExplorationGraph({ id }: { id: string }) {
               {folded.folded > 0 && ` · ${folded.folded} grouped`}
             </p>
           </div>
-          <Checkbox checked={foldHistory} onChange={setFoldHistory} disabled={!complete} label="Group completed" />
-          <Checkbox checked={showContext} onChange={setShowContext} label="Task context" />
           <Button size="xs" onClick={fit} disabled={!nodes.length}>
             <Scan className="h-3.5 w-3.5" /> Fit view
           </Button>

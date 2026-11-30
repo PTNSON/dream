@@ -4,7 +4,7 @@ import { useRef, useState, type ReactNode } from "react";
 import { AlertCircle, Brain, CheckCircle2, Loader2, Plus, Bot, UserCircle } from "lucide-react";
 import { Button, Card, ErrorText } from "@/components/ui";
 import { taskRequest, useTaskPages, useTaskResource } from "@/lib/task-client";
-import { compactNumber, taskNodeTitle, taskState, type Conversation, type Node, type PageInfo, type Task } from "@/lib/task-types";
+import { taskNodeTitle, taskState, type Conversation, type Node, type PageInfo, type Task } from "@/lib/task-types";
 import { cn } from "@/lib/utils";
 import { Transcript, type Channel } from "./transcript";
 import { MainChat } from "./main-chat";
@@ -66,12 +66,10 @@ export function SessionWorkspace({ id, task }: { id: string; task: Task }) {
   if (cursors.at(-1) === "0") workerQuery.set("latest", "true");
   else workerQuery.set("before_id", cursors.at(-1)!);
   const workers = useTaskResource<PageInfo & { nodes: Node[]; next_before_id?: string | null }>(`/${id}/nodes?${workerQuery}`);
-  const summary = useTaskResource<Task>(`/${id}/summary`);
   const workerId = selected.startsWith("worker:") ? selected.slice(7) : null;
   const worker = useTaskResource<Node>(workerId ? `/${id}/nodes/${workerId}` : null);
   const mainId = selected.startsWith("main:") ? selected.slice(5) : undefined;
   const mainIndex = mainSessions.findIndex((c) => String(c.id) === mainId);
-  const usage = summary.data?.usage;
   const running = taskState(task) === "running";
 
   async function newMain() {
@@ -102,19 +100,6 @@ export function SessionWorkspace({ id, task }: { id: string; task: Task }) {
         <div className="border-b border-border px-3 py-2.5">
           <div className="flex items-center justify-between">
             <span className="text-sm font-semibold">Sessions</span>
-          </div>
-          <div className="mt-1.5 grid grid-cols-3 gap-1 text-center text-[11px] text-muted-foreground">
-            {(
-              [
-                ["In", usage?.input_tokens],
-                ["Cache", usage?.cache_read_tokens],
-                ["Out", usage?.output_tokens],
-              ] as const
-            ).map(([label, value]) => (
-              <div key={label} className="rounded bg-muted px-1 py-1">
-                {label} <b className="text-foreground">{value !== undefined ? compactNumber(value) : "—"}</b>
-              </div>
-            ))}
           </div>
         </div>
 
@@ -183,8 +168,8 @@ export function SessionWorkspace({ id, task }: { id: string; task: Task }) {
           </Group>
         </div>
         <div className="space-y-1 p-2 empty:hidden">
-          {(error ?? conversations.error ?? workers.error ?? summary.error) && (
-            <ErrorText message={error ?? conversations.error ?? workers.error ?? summary.error} />
+          {(error ?? conversations.error ?? workers.error) && (
+            <ErrorText message={error ?? conversations.error ?? workers.error} />
           )}
         </div>
       </Card>

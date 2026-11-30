@@ -3,10 +3,10 @@
 import { useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import dynamic from "next/dynamic";
-import { ArrowLeft, Clock, RefreshCw } from "lucide-react";
+import { ArrowLeft, Clock, Coins, RefreshCw } from "lucide-react";
 import { Button, Empty, ErrorText, Notice, StatusPill } from "@/components/ui";
 import { useTaskResource } from "@/lib/task-client";
-import { dateTime, runtime, taskState, type Task } from "@/lib/task-types";
+import { compactNumber, dateTime, runtime, taskState, type Task } from "@/lib/task-types";
 import { cn } from "@/lib/utils";
 import { TaskActions } from "./task-actions";
 import { SessionWorkspace } from "./session/session-workspace";
@@ -31,6 +31,8 @@ const TABS: Tab[] = [
 
 export function TaskDetail({ id }: { id: string }) {
   const resource = useTaskResource<Task>(`/${id}/execution`);
+  // Token totals come from /summary (the execution endpoint has no usage); refreshed less often.
+  const usage = useTaskResource<Task>(`/${id}/summary`, 15000).data?.usage;
   const task = resource.data;
   const [tab, setTab] = useState("sessions");
 
@@ -75,14 +77,33 @@ export function TaskDetail({ id }: { id: string }) {
             {task?.description}
           </p>
           {task && (
-            <span
-              className="inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground"
-              title={task.started_at ? `Started ${dateTime(task.started_at)}${task.ended_at ? ` · ended ${dateTime(task.ended_at)}` : ""}` : "Not started yet"}
-            >
-              <Clock className="h-3.5 w-3.5" />
-              Runtime
-              <span className="font-mono font-medium text-foreground">{task.started_at ? runtime(task.started_at, task.ended_at) : "—"}</span>
-            </span>
+            <div className="flex shrink-0 flex-col items-end gap-0.5">
+              <span
+                className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"
+                title={task.started_at ? `Started ${dateTime(task.started_at)}${task.ended_at ? ` · ended ${dateTime(task.ended_at)}` : ""}` : "Not started yet"}
+              >
+                <Clock className="h-3.5 w-3.5" />
+                Runtime
+                <span className="font-mono font-medium text-foreground">{task.started_at ? runtime(task.started_at, task.ended_at) : "—"}</span>
+              </span>
+              {usage && (
+                <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground" title="Total model tokens used by this task">
+                  <Coins className="h-3.5 w-3.5" />
+                  {(
+                    [
+                      ["In", usage.input_tokens],
+                      ["Cache", usage.cache_read_tokens],
+                      ["Out", usage.output_tokens],
+                    ] as const
+                  ).map(([label, value], index) => (
+                    <span key={label}>
+                      {index > 0 && "· "}
+                      {label} <span className="font-mono font-medium text-foreground">{compactNumber(value ?? 0)}</span>
+                    </span>
+                  ))}
+                </span>
+              )}
+            </div>
           )}
         </div>
         <nav className="-mb-px mt-2 flex gap-1 overflow-x-auto" role="tablist" aria-label="Task sections">
