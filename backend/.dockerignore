@@ -11,11 +11,4 @@ skills/api-recon/scripts/node_modules/
 .env
 .env.*
 .runtime/
-.pytest_cache/
-# Development-only regression tests and local fixtures are not runtime dependencies.
-tests/
 browser/node_modules/
-test-results/
-htmlcov/
-.coverage
-.coverage.*

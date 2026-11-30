@@ -97,11 +97,6 @@ async def delete_rule(rule_id: RowId, request: Request):
     return {'id': str(rule_id)}
 
 
-@router.get('/approvals')
-async def list_approvals(request: Request):
-    return [serialize(row) for row in await storage(request).approvals()]
-
-
 @router.get('/approvals/pending')
 async def pending_approvals(request: Request):
     return [serialize(row) for row in await storage(request).approvals(pending_only=True)]

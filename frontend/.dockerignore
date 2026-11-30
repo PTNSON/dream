@@ -7,9 +7,5 @@ node_modules
 npm-debug.log*
 out
 build
-tests
-coverage
-test-results
-playwright-report
 .taste-skill
 .playwright-mcp

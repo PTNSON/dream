@@ -14,8 +14,6 @@ from .base import scrub, validate_id
 
 SOURCES = ("asm_prescan", "agent_runtime")
 TEST_STATUSES = ("untested", "queued", "testing", "tested", "exploited", "ignored")
-# Progress states never overwrite a finding or an operator's ignore; see set_exposure_status.
-_PROGRESS = ("queued", "testing", "tested")
 SNAPSHOT_STATUSES = ("completed", "partial", "failed")
 DRIFT_CHANGES = ("added", "removed", "changed")
 _METHOD = re.compile(r"^[A-Z]{1,16}$")
@@ -311,31 +309,6 @@ class AsmMixin:
                 self.exp_id, test_status, min_score, tech, limit)
         return [dict(r) for r in rows]
 
-    async def set_exposure_status(self, exposure_id: int, status: str) -> bool:
-        """Move an exposure of this campaign to status. Progress states (queued/testing/tested) never
-        overwrite 'exploited' or 'ignored', so a later clean branch cannot erase a finding and an
-        operator's ignore is not re-queued. Returns False when refused or not in this campaign."""
-        validate_id(exposure_id, "exposure_id")
-        if status not in TEST_STATUSES:
-            raise ValueError(f"test_status must be one of {', '.join(TEST_STATUSES)}")
-        async with self.pool.acquire() as con:
-            result = await con.execute(
-                "UPDATE asm_exposures SET test_status=$3, updated_at=now() "
-                "WHERE id=$1 AND exploration_id IS NOT DISTINCT FROM $2 "
-                "AND NOT ($3 = ANY($4::text[]) AND test_status IN ('exploited','ignored'))",
-                exposure_id, self.exp_id, status, list(_PROGRESS))
-        return result == "UPDATE 1"
-
-    async def record_exposure_finding(self, exposure_id: int) -> bool:
-        """A finding was confirmed on this exposure: mark it exploited and count it."""
-        validate_id(exposure_id, "exposure_id")
-        async with self.pool.acquire() as con:
-            result = await con.execute(
-                "UPDATE asm_exposures SET test_status='exploited', findings_count=findings_count+1, "
-                "updated_at=now() WHERE id=$1 AND exploration_id IS NOT DISTINCT FROM $2",
-                exposure_id, self.exp_id)
-        return result == "UPDATE 1"
-
     # ---- drifts --------------------------------------------------------------
 
     async def record_drifts(self, target_id: int, snapshot_id: int, previous_snapshot_id: int | None,
@@ -360,12 +333,3 @@ class AsmMixin:
                 "ON CONFLICT (snapshot_id, identifier, method) DO NOTHING", rows)
         return len(rows)
 
-    async def list_drifts(self, target_id: int, snapshot_id: int | None = None) -> list[dict]:
-        """Drifts of one snapshot, or of the target's latest snapshot that has any."""
-        validate_id(target_id, "target_id")
-        async with self.pool.acquire() as con:
-            rows = await con.fetch(
-                "SELECT * FROM asm_drifts WHERE target_id=$1 AND snapshot_id = COALESCE($2::bigint, "
-                "(SELECT max(snapshot_id) FROM asm_drifts WHERE target_id=$1)) ORDER BY change, identifier, method",
-                target_id, snapshot_id)
-        return [dict(r) for r in rows]

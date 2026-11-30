@@ -74,11 +74,6 @@ async def create_target(body: TargetCreate, request: Request):
     return await reader(request).target(target_id)
 
 
-@router.get('/targets/{target_id}')
-async def target(target_id: int, request: Request):
-    return await reader(request).target(target_id)
-
-
 @router.put('/targets/{target_id}')
 async def update_target(target_id: int, body: TargetUpdate, request: Request):
     await reader(request).target(target_id)

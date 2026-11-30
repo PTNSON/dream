@@ -345,8 +345,8 @@ CREATE INDEX IF NOT EXISTS idx_asm_targets_due ON asm_targets(next_scan_at) WHER
 ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS exposure_id BIGINT REFERENCES asm_exposures(id) ON DELETE SET NULL;
 
 -- A campaign's progress on an exposure is mirrored onto the target's manual-scan row (same
--- identifier/method), so the Attack Surface inventory shows what campaigns did with it. Same rules
--- as set_exposure_status: progress never overwrites exploited/ignored; untested only undoes queued/testing.
+-- identifier/method), so the Attack Surface inventory shows what campaigns did with it. Rules:
+-- progress never overwrites exploited/ignored; untested only undoes queued/testing.
 CREATE OR REPLACE FUNCTION dream_asm_mirror_status() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     UPDATE asm_exposures m SET
@@ -718,53 +718,8 @@ CREATE INDEX IF NOT EXISTS idx_task_directives_pending ON task_directives(explor
 CREATE INDEX IF NOT EXISTS idx_task_directives_worker ON task_directives(exploration_id,node_id,id)
     WHERE kind IN ('steer','kill') AND state IN ('pending','applied');
 
--- Durable UI outbox. Assign the transaction ID BEFORE the sequence ID. Readers
--- expose only transactions older than snapshot xmin: reconnect cursors cannot
--- skip a lower event ID belonging to a slower, still-uncommitted writer.
-CREATE SEQUENCE IF NOT EXISTS task_event_sequence;
-CREATE TABLE IF NOT EXISTS task_events (
-    id BIGINT PRIMARY KEY,
-    transaction_id BIGINT NOT NULL,
-    exploration_id BIGINT REFERENCES explorations(id) ON DELETE CASCADE,
-    kind TEXT NOT NULL,
-    data JSONB NOT NULL,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
-);
-CREATE INDEX IF NOT EXISTS idx_task_events_task ON task_events(exploration_id,id);
-CREATE OR REPLACE FUNCTION dream_ui_event() RETURNS trigger LANGUAGE plpgsql AS $$
-DECLARE r jsonb; tid bigint; payload jsonb; xid bigint; sid bigint;
-BEGIN
-    IF TG_OP='DELETE' THEN r:=to_jsonb(OLD); ELSE r:=to_jsonb(NEW); END IF;
-    payload:=jsonb_build_object('operation',lower(TG_OP),'table',TG_TABLE_NAME);
-    IF TG_TABLE_NAME='explorations' THEN
-        tid:=(r->>'id')::bigint;
-        payload:=payload||jsonb_build_object('id',r->>'id','status',r->>'status');
-    ELSIF TG_TABLE_NAME='exploration_nodes' THEN
-        tid:=(r->>'exploration_id')::bigint;
-        payload:=payload||jsonb_build_object('id',r->>'id','kind',r->>'kind','state',r->>'state',
-            'label',left(COALESCE(r->'payload'->>'title',r->'payload'->>'summary',r->'payload'->>'text',''),500));
-    ELSIF TG_TABLE_NAME='agent_events' THEN
-        SELECT exploration_id,node_id INTO tid,sid FROM agent_sessions WHERE id=(r->>'session_id')::bigint;
-        payload:=payload||jsonb_build_object('id',r->>'id','session_id',r->>'session_id','node_id',sid::text,
-            'kind',r->>'kind','name',r->>'name','run_id',r->>'run_id');
-    ELSIF TG_TABLE_NAME='finding_retests' THEN
-        SELECT exploration_id INTO tid FROM exploration_nodes WHERE id=(r->>'finding_id')::bigint;
-        payload:=payload||jsonb_build_object('id',r->>'id','finding_id',r->>'finding_id','conclusion',r->>'conclusion','finalized',r->'finalized');
-    ELSIF TG_TABLE_NAME='exploration_edges' THEN
-        tid:=(r->>'exploration_id')::bigint;
-        payload:=payload||jsonb_build_object('src',r->>'src_id','dst',r->>'dst_id','rel',r->>'rel');
-    ELSE
-        tid:=(r->>'exploration_id')::bigint;
-        payload:=payload||jsonb_build_object('id',COALESCE(r->>'id',r->>'exploration_id'),'node_id',r->>'node_id',
-            'state',r->>'state','control_action',r->>'control_action','owner',r->>'owner','kind',r->>'kind');
-        payload:=payload||jsonb_build_object('agent',r->>'agent','phase',r->>'phase','finding_id',r->>'finding_id','conversation_id',r->>'conversation_id','session_id',r->>'session_id');
-    END IF;
-    IF tid IS NOT NULL AND NOT EXISTS(SELECT 1 FROM explorations WHERE id=tid) THEN tid:=NULL; END IF;
-    xid:=txid_current();
-    INSERT INTO task_events(id,transaction_id,exploration_id,kind,data)
-    VALUES(nextval('task_event_sequence'),xid,tid,TG_TABLE_NAME||'.'||lower(TG_OP),payload);
-    RETURN NULL;
-END $$;
+-- Retired UI outbox (the SSE event stream was removed; nothing reads task_events).
+-- "Restart = migrate": drop its per-table triggers, function, table and sequence on existing DBs.
 DO $$ DECLARE name text;
 BEGIN
     FOREACH name IN ARRAY ARRAY['explorations','exploration_nodes','exploration_edges',
@@ -772,9 +727,11 @@ BEGIN
         'task_chat_conversations','task_chat_turns','task_directives',
         'finding_retests','operation_jobs'] LOOP
         EXECUTE format('DROP TRIGGER IF EXISTS dream_ui_outbox ON %I',name);
-        EXECUTE format('CREATE TRIGGER dream_ui_outbox AFTER INSERT OR UPDATE OR DELETE ON %I FOR EACH ROW EXECUTE FUNCTION dream_ui_event()',name);
     END LOOP;
 END $$;
+DROP FUNCTION IF EXISTS dream_ui_event();
+DROP TABLE IF EXISTS task_events;
+DROP SEQUENCE IF EXISTS task_event_sequence;
 
 CREATE TABLE IF NOT EXISTS intercept_rules (
     id BIGSERIAL PRIMARY KEY,

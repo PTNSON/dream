@@ -1,5 +1,4 @@
 """Complete operator read surfaces, using one consistent snapshot per request."""
-from pathlib import Path
 
 from .graph_reader import GraphReader, GraphNotFound, _ConnectionPool, _cursor_id, _limit, _nonnegative, _NODE_FIELDS, _node
 from .storage import Store
@@ -47,29 +46,6 @@ class ApplicationReads(GraphReader):
             summary['usage']=totals if totals['measured_calls'] else None
             summary['models']=sorted(models)
             result['summary']=summary
-            return result
-
-    async def sessions(self,task_id,*,after_id=0,limit=100,agent=None):
-        _nonnegative(after_id,'after_id');_limit(limit,'limit')
-        if agent not in (None,'goals','planner','worker','reporter','retester','custom','mainagent'):raise ValueError('invalid agent')
-        async with self._snapshot(task_id) as con:
-            rows=await con.fetch('SELECT id,agent,node_id,phase,state,log_complete,operation_job_id,created_at,ended_at FROM agent_sessions WHERE exploration_id=$1 AND id>$2 AND ($3::text IS NULL OR agent=$3) ORDER BY id LIMIT $4',task_id,after_id,agent,limit+1)
-            return self._items(rows,limit,'sessions')
-
-    async def session_events(self,task_id,session_id,*,after_id=0,limit=100,before_id=None,latest=False):
-        validate_id(session_id,'session_id');after_id=_cursor_id(after_id,'after_id');_limit(limit,'limit',100)
-        async with self._snapshot(task_id) as con:
-            if not await con.fetchval('SELECT EXISTS(SELECT 1 FROM agent_sessions WHERE exploration_id=$1 AND id=$2)',task_id,session_id):raise GraphNotFound('session not found in this task')
-            if before_id is not None:before_id=_cursor_id(before_id,'before_id')
-            reverse=latest or before_id is not None
-            rows=await con.fetch("SELECT e.id,e.session_id,e.kind,e.run_id,e.parent_run_id,e.name,e.data,e.created_at,CASE WHEN e.kind IN ('tool_start','tool_end','tool_error') THEN COALESCE(e.name,s.name) END AS tool_name FROM agent_events e LEFT JOIN agent_events s ON s.session_id=e.session_id AND s.run_id=e.run_id AND s.kind='tool_start' WHERE e.session_id=$1 AND e.id>$2 AND ($4::bigint IS NULL OR e.id<$4) ORDER BY e.id "+('DESC' if reverse else 'ASC')+" LIMIT $3",session_id,after_id,limit+1,before_id)
-            result=self._items(rows,limit,'events')
-            if reverse:
-                result['events'].reverse()
-                result['has_older']=len(rows)>limit
-                result['next_before_id']=result['events'][0]['id'] if result['events'] else None
-                result['next_after_id']=result['events'][-1]['id'] if result['events'] else None
-                result['has_more']=False
             return result
 
     async def task_summary(self, task_id):
@@ -197,13 +173,6 @@ class ApplicationReads(GraphReader):
             if 'not found' in str(error):raise GraphNotFound(str(error)) from None
             raise
 
-    async def retests(self,task_id,finding_id,*,after_id=0,limit=100):
-        validate_id(finding_id,'finding_id');_nonnegative(after_id,'after_id');_limit(limit,'limit')
-        async with self._snapshot(task_id) as con:
-            if not await con.fetchval("SELECT EXISTS(SELECT 1 FROM exploration_nodes WHERE exploration_id=$1 AND id=$2 AND kind='finding')",task_id,finding_id):raise GraphNotFound('finding not found')
-            rows=await con.fetch('SELECT * FROM finding_retests WHERE finding_id=$1 AND id>$2 ORDER BY id LIMIT $3',finding_id,after_id,limit+1)
-            return self._items(rows,limit,'retests')
-
     async def report(self,task_id,format='json'):
         validate_id(task_id,'task_id')
         if format not in ('json','md','summary','reports'):raise ValueError('format must be json, md, summary, or reports')
@@ -224,32 +193,3 @@ class ApplicationReads(GraphReader):
             data=await Store(_ConnectionPool(con),task_id).report_data()
         return data if format=='json' else report.render(data,format)
 
-    async def artifact(self,task_id,path):
-        from .config import CONFIG
-        async with self._snapshot(task_id):pass
-        base=Path(CONFIG.command_workdir).resolve()
-        root=(base/f'exp{task_id}').resolve()
-        if not root.is_relative_to(base):raise GraphNotFound('artifact directory is outside the workdir')
-        candidate=(root/path).resolve()
-        if not candidate.is_relative_to(root) or not candidate.is_file():raise GraphNotFound('artifact not found in this task')
-        return candidate
-
-    async def artifacts(self,task_id,*,limit=500):
-        """Flat workspace listing for the operator file browser; the workdir may not exist yet."""
-        validate_id(task_id,'task_id')
-        async with self._snapshot(task_id):pass
-        from datetime import datetime, timezone
-        from .config import CONFIG
-        base=Path(CONFIG.command_workdir).resolve()
-        root=(base/f'exp{task_id}').resolve()
-        items=[];truncated=False
-        if root.is_dir() and root.is_relative_to(base):
-            for entry in sorted(root.rglob('*')):
-                if len(items)>=limit:truncated=True;break
-                relative=entry.relative_to(root).as_posix()
-                if not relative:continue
-                info=entry.stat()
-                items.append({'path':relative,'is_dir':entry.is_dir(),
-                              'size':None if entry.is_dir() else info.st_size,
-                              'modified_at':datetime.fromtimestamp(info.st_mtime,timezone.utc).isoformat()})
-        return {'task_id':str(task_id),'root':root.name,'items':items,'truncated':truncated}

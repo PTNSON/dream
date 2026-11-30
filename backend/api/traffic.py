@@ -106,21 +106,6 @@ async def body(task_id: int, evidence_id: int, request: Request, side: str = 're
     return range_result(data[offset:offset+length],len(data),offset)
 
 
-@router.get('/tasks/{task_id}/findings/{finding_id}/evidence/{binding_id}/body')
-async def snapshot_body(task_id: int, finding_id: int, binding_id: int, request: Request,
-                        side: str = 'response', offset: int = 0, length: int = 8192):
-    validate_range(side,offset,length)
-    store = Store(request.app.state.pool,task_id)
-    saved = await store.get_finding_evidence(finding_id,binding_id)
-    content = saved['bindings'][0]['content']
-    sha = (content.get(side) or {}).get('capture',{}).get('sha256')
-    if not sha:
-        from dream.traffic import range_result
-        data = str((content.get(side) or {}).get('body') or '').encode()
-        return range_result(data[offset:offset+length],len(data),offset)
-    return await store.traffic_blob(sha,offset,length)
-
-
 @router.post('/tasks/{task_id}/findings/{finding_id}/evidence')
 async def bind_evidence(task_id: int, finding_id: int, request: Request, body: BindEvidence):
     """Bind stored traffic/activity records to a finding (roles: baseline/proof/verification/supporting)."""
@@ -128,11 +113,6 @@ async def bind_evidence(task_id: int, finding_id: int, request: Request, body: B
         [ref.model_dump() for ref in body.traffic_refs] if body.traffic_refs is not None else None,
         [ref.model_dump() for ref in body.trace_refs] if body.trace_refs is not None else None,
         expected_version=body.expected_version)
-
-
-@router.delete('/tasks/{task_id}/findings/{finding_id}/evidence/{binding_id}')
-async def unbind_evidence(task_id: int, finding_id: int, binding_id: int, request: Request):
-    return await Store(request.app.state.pool,task_id).unbind_finding_evidence(finding_id,binding_id)
 
 
 class ResendInput(Input):

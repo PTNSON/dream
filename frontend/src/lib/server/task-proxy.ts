@@ -6,13 +6,13 @@ import { NextRequest, NextResponse } from "next/server";
 const headers = { "Cache-Control": "no-store" };
 const id = "[1-9][0-9]{0,18}";
 const getPaths = new RegExp(
-  `^${id}/(?:execution|summary|graph|nodes|history|agent-history|sessions|report|jobs|jobs/${id}|chat/conversations|chat/status|nodes/${id}|sessions/${id}/events|traffic(?:/${id}(?:/body)?)?|artifacts(?:/.+)?|findings/${id}/(?:evidence(?:/${id}(?:/body)?)?|retests)|chat/conversations/${id}/messages)$`,
+  `^${id}/(?:execution|summary|graph|nodes|agent-history|report|jobs|chat/conversations|chat/status|nodes/${id}|traffic(?:/${id}(?:/body)?)?|findings/${id}/evidence(?:/${id})?|chat/conversations/${id}/messages)$`,
 );
 const postPaths = new RegExp(
-  `^${id}/(?:start|pause|resume|stop|report-jobs|chat/conversations|chat/messages|chat/stop|findings/${id}/(?:report|retests|evidence)|traffic/resend)$`,
+  `^${id}/(?:start|pause|resume|stop|report-jobs|chat/conversations|chat/messages|chat/stop|findings/${id}/evidence|traffic/resend)$`,
 );
 const putPaths = new RegExp(`^${id}/findings/${id}/cvss$`);
-const deletePaths = new RegExp(`^${id}/(?:queue|findings/${id}/evidence/${id})$`);
+const deletePaths = new RegExp(`^${id}/queue$`);
 
 export function taskBackendPath(parts: string[], method: string) {
   const route = parts.join("/");
@@ -106,7 +106,6 @@ export async function proxyTask(request: NextRequest, parts: string[]) {
           "edge_limit",
           "edge_cursor",
           "type",
-          "direction",
           "node_id",
           "before_id",
           "latest",

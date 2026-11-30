@@ -57,23 +57,6 @@ class OperationJobs(GraphReader):
         async with self._snapshot(task_id) as con:rows=await con.fetch('SELECT * FROM operation_jobs WHERE exploration_id=$1 AND id>$2 ORDER BY id LIMIT $3',task_id,after_id,limit+1)
         return {'jobs':[self.dto(r) for r in rows[:limit]],'has_more':len(rows)>limit,'next_after_id':str(rows[limit-1]['id']) if len(rows)>limit else None}
 
-    async def detail(self,task_id,job_id):
-        validate_id(job_id,'job_id')
-        async with self._snapshot(task_id) as con:
-            row=await con.fetchrow('SELECT * FROM operation_jobs WHERE exploration_id=$1 AND id=$2',task_id,job_id)
-            if not row:raise GraphNotFound('job not found')
-            result=self.dto(row)
-            if row['state']=='running':
-                ids=await self.sessions(con,row)
-                result['session_ids']=[str(i) for i in ids]
-            return result
-
-    async def cancel(self,task_id,job_id):
-        await self.detail(task_id,job_id)
-        async with self.pool.acquire() as con:
-            await con.execute("UPDATE operation_jobs SET cancel_requested=true,state=CASE WHEN state='queued' THEN 'cancelled' ELSE state END,finished_at=CASE WHEN state='queued' THEN now() ELSE finished_at END WHERE exploration_id=$1 AND id=$2 AND state IN ('queued','running')",task_id,job_id)
-        return await self.detail(task_id,job_id)
-
     async def sessions(self,con,row):
         return [r['id'] for r in await con.fetch('SELECT id FROM agent_sessions WHERE exploration_id=$1 AND operation_job_id=$2 ORDER BY id',row['exploration_id'],row['id'])]
 

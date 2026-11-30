@@ -253,13 +253,6 @@ class Registry:
                 "INSERT INTO registry_prompts VALUES('planner',$1,$2,now())",
                 current['revision'] + 1, current['body'].replace(LEGACY_COMPLETION_RULE, COMPLETION_RULE))
 
-    async def agents(self):
-        async with self.pool.acquire() as con:
-            return [dict(r) for r in await con.fetch(
-                'SELECT a.*,p.revision AS prompt_revision,p.body AS prompt FROM registry_agents a '
-                'LEFT JOIN LATERAL (SELECT revision,body FROM registry_prompts WHERE agent_key=a.key '
-                'ORDER BY revision DESC LIMIT 1) p ON true ORDER BY a.builtin DESC,a.key')]
-
     async def get(self, key):
         async with self.pool.acquire() as con:
             async with con.transaction():

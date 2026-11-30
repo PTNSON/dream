@@ -14,7 +14,7 @@ import zlib
 from pathlib import Path, PureWindowsPath
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from pydantic import BaseModel, ConfigDict, Field
 
 from dream import skillkit
 from dream.registry import Input, KEY
@@ -48,11 +48,6 @@ class SkillPath(BaseModel):
 class SkillWrite(SkillPath):
     content: str = Field(max_length=_max_text)
     revision: str = Field(pattern=r'^[0-9a-f]{64}$')
-
-
-class SkillVisibility(Input):
-    agent_key: str = Field(pattern=KEY)
-    visible: StrictBool
 
 
 def _root():
@@ -180,11 +175,6 @@ def _mcp_names(mcps: list[str]):
     if any(len(name) > 200 or '\n' in name or '\r' in name for name in names):
         raise HTTPException(400, 'Invalid MCP server name')
     return names
-
-
-@router.get('/skills')
-async def skills():
-    return [{'name': s.name, 'description': s.description} for s in _registry()]
 
 
 @router.post('/skills', status_code=201)
@@ -370,51 +360,6 @@ async def write_skill_file(name: str, data: SkillWrite):
         _write_text(target, data.content)
         _invalidate()
         return {'revision': hashlib.sha256(data.content.encode('utf-8')).hexdigest()}
-
-
-@router.put('/skills/{name}/meta')
-async def update_skill_metadata(name: str, data: SkillMetadata):
-    async with _mutations:
-        _, root = _installed(name)
-        manifest = _entry(root, 'SKILL.md')
-        content, _ = _read_text(manifest)
-        meta, body = skillkit.parse_skill_markdown(content.removeprefix('\ufeff'))
-        if data.mcps:
-            meta['mcps'] = _mcp_names(data.mcps)
-        else:
-            meta.pop('mcps', None)
-        _write_text(manifest, skillkit.skill_markdown(meta, body))
-        _invalidate()
-        return {'saved': True}
-
-
-@router.put('/skills/{name}/visibility')
-async def skill_visibility(name: str, data: SkillVisibility, request: Request):
-    async with _mutations:
-        _installed(name)
-        async with request.app.state.pool.acquire() as con:
-            async with con.transaction():
-                role = await con.fetchval(
-                    'SELECT role FROM registry_agents WHERE key=$1 FOR UPDATE', data.agent_key)
-                if not role:
-                    raise HTTPException(404, 'Agent not found')
-                if data.visible:
-                    allowed = await con.fetchval(
-                        "SELECT EXISTS(SELECT 1 FROM registry_tools WHERE name='skill' "
-                        'AND enabled AND $1=ANY(roles))', role)
-                    if not allowed or role in ('goals', 'reporter', 'mainagent'):
-                        raise HTTPException(409, 'The skill tool is unavailable to this agent role')
-                    await con.execute(
-                        "INSERT INTO registry_agent_tools VALUES($1,'skill') ON CONFLICT DO NOTHING",
-                        data.agent_key)
-                    await con.execute(
-                        'INSERT INTO registry_agent_skills VALUES($1,$2) ON CONFLICT DO NOTHING',
-                        data.agent_key, name)
-                else:
-                    await con.execute(
-                        'DELETE FROM registry_agent_skills WHERE agent_key=$1 AND skill_name=$2',
-                        data.agent_key, name)
-        return {'saved': True}
 
 
 @router.delete('/skills/{name}/file')

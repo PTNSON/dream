@@ -10,11 +10,11 @@ Run (from /app, i.e. the backend image root):
 Health endpoint:
     GET /api/health                 -> {"ok": true, "services": {...}}
 
-Agent/profile/prompt/binding/MCP/trigger/conversation routes live in api.registry.
+Agent/profile/prompt/binding/MCP/trigger routes live in api.registry.
 They require DREAM_API_TOKEN. Task creation/admission routes live in api.tasks;
-Pause/Resume/Stop use durable DB commands. api.graphs exposes authenticated global/task
-graphs, details and history. api.data, api.events and api.operations provide complete
-read/export, durable SSE and manual Reporter/Retester job endpoints. UI and additional
+Pause/Resume/Stop use durable DB commands. api.graphs exposes authenticated task graphs
+and node details. api.data and api.operations provide complete read/export and manual
+Reporter/Retester job endpoints. UI and additional
 Weaver-specific orchestration modes are separate work.
 """
 from __future__ import annotations
@@ -40,7 +40,6 @@ async def lifespan(app: FastAPI):
     app.state.pool = _pool
     async with _pool.acquire() as con:
         await con.execute('INSERT INTO execution_limits(singleton,tasks,operations) VALUES(true,$1,$2) ON CONFLICT(singleton) DO UPDATE SET tasks=$1,operations=$2',CONFIG.max_tasks,CONFIG.max_operations)
-    app.state.agent_runs = set()
     from dream.registry_jobs import service
     scheduler = asyncio.create_task(service(_pool)) if os.environ.get('DREAM_API_TOKEN') else None
     from dream.task_manager import service as task_service
@@ -59,7 +58,7 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
-        runs = [*app.state.agent_runs, *([scheduler] if scheduler else []), *([manager] if manager else []), *([operations] if operations else []), *([chats] if chats else []), *([asm_scans] if asm_scans else []), *[t for t in app.state.asm_scans.values() if not t.done()]]
+        runs = [*([scheduler] if scheduler else []), *([manager] if manager else []), *([operations] if operations else []), *([chats] if chats else []), *([asm_scans] if asm_scans else []), *[t for t in app.state.asm_scans.values() if not t.done()]]
         for run in runs:
             run.cancel()
         await asyncio.gather(*runs, return_exceptions=True)
@@ -81,12 +80,10 @@ from .asm import router as asm_router
 app.include_router(asm_router)
 app.add_exception_handler(GraphNotFound, not_found_handler)
 from .data import router as data_router
-from .events import router as event_router
 from .operations import router as operation_router
 app.include_router(data_router)
 from .traffic import router as traffic_router
 app.include_router(traffic_router)
-app.include_router(event_router)
 app.include_router(operation_router)
 from .task_chat import router as task_chat_router
 app.include_router(task_chat_router)
@@ -94,8 +91,6 @@ from .interception import router as interception_router
 app.include_router(interception_router)
 from .governance import router as governance_router
 app.include_router(governance_router)
-from .findings import router as findings_router
-app.include_router(findings_router)
 app.add_exception_handler(ValueError, conflict_handler)
 app.add_exception_handler(TaskBusy, conflict_handler)
 app.add_exception_handler(asyncpg.PostgresError, conflict_handler)
@@ -103,7 +98,7 @@ app.add_exception_handler(asyncpg.PostgresError, conflict_handler)
 # Dev-friendly CORS: the dashboard runs on a different origin (localhost:8386).
 app.add_middleware(
     CORSMiddleware, allow_origins=["http://localhost:8386", "http://127.0.0.1:8386"],
-    allow_methods=["GET","POST","PUT","PATCH","DELETE"], allow_headers=["Authorization","Content-Type","Last-Event-ID"]
+    allow_methods=["GET","POST","PUT","PATCH","DELETE"], allow_headers=["Authorization","Content-Type"]
 )
 
 

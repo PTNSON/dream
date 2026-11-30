@@ -183,16 +183,6 @@ class ExplorationMixin:
                 require_actions()  # Roll back if the budget expired during the writes.
         return nid
 
-    async def frontier(self, limit: int = 20) -> list[dict]:
-        async with self.pool.acquire() as con:
-            rows = await con.fetch(
-                "SELECT id, payload FROM exploration_nodes "
-                "WHERE exploration_id=$1 AND kind='intent' AND state='open' "
-                "ORDER BY priority DESC, id ASC LIMIT $2",
-                self.exp_id, limit,
-            )
-        return [dict(r) for r in rows]
-
     async def claim_next(self, owner: str) -> Optional[dict]:
         """Atomically claim ONE open intent (open->running). Race-proof across workers."""
         if not actions_allowed():

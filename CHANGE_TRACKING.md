@@ -2,6 +2,25 @@
 
 Tài liệu này ghi lại mục tiêu, quyết định và kết quả kiểm chứng để người và AI tiếp tục công việc có ngữ cảnh. Đọc file này cùng hướng dẫn dự án trước khi sửa code. Sau mỗi thay đổi có ý nghĩa, thêm một mục mới: ngày, mục tiêu, file đã sửa, cách xử lý, kiểm thử và kết quả, giới hạn hoặc việc còn lại. Không đánh dấu hoàn thành khi chưa kiểm chứng; không ghi mật khẩu, token hoặc dữ liệu nhạy cảm. File này chỉ là nhật ký, không thay thế Git hay kiểm thử.
 
+## 2026-11-30 — Lỗi resume task: lệch phiên bản thư viện
+
+- **Nguyên nhân:** checkpoint lưu kèm phiên bản `langgraph|langgraph-checkpoint|langchain-core`; resume từ chối nếu lệch (`checkpoints.py:27-28`). `requirements.txt` ghi `langchain-core>=0.3.0` nên build lại image (16:01 UTC) tự nâng 1.8.4 → 1.8.5, làm task 66–68 không resume được (`RecoveryRequired`, intent #3276). Không liên quan đợt dọn code.
+- **Trạng thái:** chưa sửa. Đề xuất khoá `langgraph==1.2.24`, `langgraph-checkpoint==4.3.2`, `langchain-core==1.8.4` rồi build lại.
+
+## 2026-11-30 — Dọn code giao diện không dùng
+
+- **Xoá file:** `backend/api/overview.py`, `backend/dream/overview.py`, `backend/api/events.py`, `backend/dream/events.py`, `backend/api/findings.py`, `backend/dream/findings_read.py`, `frontend/src/app/api/overview/route.ts`.
+- **Xoá route:** `GET /api/tasks` (cũ), `/api/dashboard`, `/api/overview`, `/api/events*`, `/api/findings*`, `/tasks/{id}/history`, `/tasks/{id}/intents/{iid}/history`, `/tasks/{id}/sessions`, `/sessions/{sid}/events`, `/artifacts`, `/artifacts/{path}`, `/findings/{fid}/retests` (GET), `/findings/{fid}/evidence/{bid}/body`, `DELETE /findings/{fid}/evidence/{bid}`, `GET /intercept/approvals`, `GET /asm/targets/{id}`.
+- **Xoá hàm:** `recorded_usage`/`_empty`/`_add` (`overview_usage.py`), `GraphReader.history`, `ApplicationReads.sessions|session_events|retests|artifact|artifacts`, `unbind_finding_evidence`, `_target_from_goal` (`api/main.py`), `timeAgo` (`utils.ts`), `explorationLayout` (`task-exploration.ts`).
+- **Proxy frontend:** bỏ các đường dẫn tương ứng trong `task-proxy.ts`/`system-proxy.ts` và query key `category`, `unlinked`, `direction`, `days`.
+- **Cấu hình:** bỏ service `verify`/`verify-db` (`docker-compose.yml`), dòng test trong hai `.dockerignore`.
+- **Kiểm chứng:** backend import OK, 143 → 121 API; proxy không chặn đường dẫn UI nào. Chưa type-check frontend (chạy khi build image).
+- **Đợt 2 — xoá route:** `/conversations*` (6) + `/conversations/{cid}/agent-history.jsonl`, `/tasks/{id}/agent-history.jsonl`, `GET /api/agents|tools|custom-tools|profiles|mcp|jobs|skills`, `PUT /skills/{name}/meta|visibility`, `POST /findings/{fid}/report|retests`, `GET /jobs/{jid}`, `POST /jobs/{jid}/cancel`.
+- **Đợt 2 — xoá hàm:** `_history_download`, `ConversationInput`, `MessageInput` (`api/registry.py`), `app.state.agent_runs` (`api/main.py`), `SkillVisibility`, `Registry.agents`, `OperationJobs.cancel|detail`; bỏ đường dẫn tương ứng trong hai proxy. Giữ tạo agent, quản lý profile, tạo/upload skill.
+- **Đợt 2 — kiểm chứng:** 121 → 100 API, route giữ lại đầy đủ, proxy không chặn đường dẫn UI nào.
+- **Đợt 3:** xoá 7 route `api/task_chat.py` (`context/sources|results|nodes/{id}|findings/{id}/evidence|intents/{id}/trace|intents/{id}/output`, `/directives`) + `context_store`, `source_dto`; xoá `AsmMixin.record_exposure_finding` (trùng logic trong `report_finding`) và `AsmMixin.list_drifts` (trùng `AsmReader.drifts`). MainAgent không ảnh hưởng: tool đọc qua `Store` trực tiếp. 100 → 93 API, 17 tool MainAgent tạo bình thường.
+- **Đợt 4:** xoá `backend/run_local.py` (chạy local không Docker, không ai gọi); xoá `AsmMixin.set_exposure_status` + `_PROGRESS` và `ExplorationMixin.frontier` (không ai gọi). `schema.sql`: bỏ UI outbox SSE (bảng `task_events`, `task_event_sequence`, hàm `dream_ui_event`, trigger `dream_ui_outbox` trên 13 bảng — chỉ ghi, không ai đọc), thay bằng khối `DROP … IF EXISTS` để dọn DB cũ. Kiểm chứng trên Postgres tạm: schema cũ → mới xoá đủ 13 trigger/bảng/hàm/sequence, chạy lại không lỗi, 5 trigger khác giữ nguyên.
+
 ## 2026-11-30 — Report: phân loại OWASP Top 10:2025 và bảng tổng hợp
 
 - **Mục tiêu:** CHỈ bản "Download reports" (format `reports`, sinh sau "Generate detailed reports") có bảng "Category summary" (nhóm OWASP × Critical/High/Medium/Low/Total) ở đầu và findings xếp từ nặng đến nhẹ; báo cáo mỗi finding theo khung 5 mục (Overview, Impact, PoC, Root Cause, Remediation). Summary preview, Full Markdown, JSON và frontend giữ nguyên như cũ (kể cả `From intent`).

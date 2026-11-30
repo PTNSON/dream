@@ -169,27 +169,3 @@ class GraphReader:
             detail['id'], detail['task_id'] = str(node_id), str(task_id)
             detail['edge_count'] = await con.fetchval('SELECT count(*) FROM exploration_edges e JOIN exploration_nodes s ON s.id=e.src_id AND s.exploration_id=$1 JOIN exploration_nodes d ON d.id=e.dst_id AND d.exploration_id=$1 WHERE e.exploration_id=$1 AND (e.src_id=$2 OR e.dst_id=$2)', task_id, node_id)
             return detail
-
-    async def history(self, task_id, intent_id=None, *, after_id=0, limit=100):
-        if intent_id is not None: validate_id(intent_id, 'intent_id')
-        _nonnegative(after_id, 'after_id'); _limit(limit, 'limit', 100)
-        async with self._snapshot(task_id) as con:
-            if intent_id is not None and not await con.fetchval("SELECT EXISTS(SELECT 1 FROM exploration_nodes WHERE exploration_id=$1 AND id=$2 AND kind='intent')", task_id, intent_id):
-                raise GraphNotFound('intent not found in this task')
-            # Preserve recorded model/tool payloads; no inferred provider thinking.
-            page = await Store(_ConnectionPool(con), task_id).read_agent_events(intent_id=intent_id, after_id=after_id, limit=limit)
-            sessions = list({event['session_id'] for event in page['events']})
-            runs = list({event['run_id'] for event in page['events']})
-            starts = await con.fetch("SELECT e.session_id,e.run_id,e.name FROM agent_events e JOIN agent_sessions s ON s.id=e.session_id "
-                                     "WHERE s.exploration_id=$1 AND e.kind='tool_start' AND e.session_id=ANY($2::bigint[]) AND e.run_id=ANY($3::text[])", task_id, sessions, runs) if sessions else []
-            names = {(r['session_id'], r['run_id']): r['name'] for r in starts}
-            for event in page['events']:
-                if event['kind'] in ('tool_start', 'tool_end', 'tool_error'):
-                    event['tool_name'] = event['name'] or names.get((event['session_id'], event['run_id']))
-                event['id'], event['session_id'] = str(event['id']), str(event['session_id'])
-                if event['node_id'] is not None: event['node_id'] = str(event['node_id'])
-            for session in page['sessions']:
-                session['id'] = str(session['id'])
-                if session['node_id'] is not None: session['node_id'] = str(session['node_id'])
-            page['task_id'], page['next_after_id'] = str(task_id), str(page['next_after_id'])
-            return page

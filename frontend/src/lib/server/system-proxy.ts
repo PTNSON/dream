@@ -10,13 +10,13 @@ const id = "[1-9][0-9]{0,18}";
 const maxSkillArchive = 10 * 1024 * 1024;
 const routes: Record<string, RegExp> = {
   GET: new RegExp(
-    `^(?:traffic(?:/hosts|/export)?|catalog|stats|agents(?:/${key}(?:/prompts|/triggers)?)?|profiles|mcp|tools|custom-tools|skills(?:/${key}(?:/file|/usage)?)?|asm/(?:profiles|exposures|targets(?:/${id}(?:/summary|/snapshots|/drifts)?)?)|findings(?:/(?:meta|groups|export|${id}))?|events/(?:history|cursor)|intercept/(?:scope|rules|approvals(?:/(?:history|pending|${id}))?)|notifications/(?:settings|deliveries))$`,
+    `^(?:traffic(?:/hosts|/export)?|catalog|stats|agents/${key}(?:/prompts|/triggers)?|skills/${key}(?:/file|/usage)?|asm/(?:profiles|exposures|targets(?:/${id}/(?:summary|snapshots|drifts))?)|intercept/(?:scope|rules|approvals/(?:history|pending|${id}))|notifications/(?:settings|deliveries))$`,
   ),
   POST: new RegExp(
     `^(?:agents|agents/${key}/prompt/reset|agents/${key}/triggers|mcp/${key}/discover|skills(?:/upload|/${key}/(?:file|directory))?|asm/targets(?:/${id}/scans)?|intercept/(?:rules|approvals/${id}/decide))$`,
   ),
   PUT: new RegExp(
-    `^(?:profiles|mcp|custom-tools|agents/${key}/(?:config|prompt|bindings|custom-tools|triggers/${id})|skills/${key}/(?:file|meta|visibility)|intercept/(?:scope|rules/${id})|asm/targets/${id}|notifications/settings)$`,
+    `^(?:profiles|mcp|custom-tools|agents/${key}/(?:config|prompt|bindings|custom-tools|triggers/${id})|skills/${key}/file|intercept/(?:scope|rules/${id})|asm/targets/${id}|notifications/settings)$`,
   ),
   PATCH: new RegExp(`^(?:tools/[A-Za-z][A-Za-z0-9_-]{0,199}|intercept/rules/${id}|asm/exposures/${id})$`),
   DELETE: new RegExp(
@@ -123,10 +123,8 @@ export async function proxySystem(request: NextRequest, parts: string[]) {
             "status",
             "state",
             "severity",
-            "category",
             "task_id",
             "exposure_id",
-            "unlinked",
             "order",
             "page",
             "event",
@@ -137,8 +135,6 @@ export async function proxySystem(request: NextRequest, parts: string[]) {
             "node_limit",
             "edge_limit",
             "edge_cursor",
-            "direction",
-            "days",
             "host", "contains", "body_contains", "method", "resp_min", "resp_max", "sort",
             "target_id", "test_status", "asset_type", "min_score", "tech", "offset", "snapshot_id", "has_signal",
           ].includes(key)

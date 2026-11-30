@@ -37,13 +37,3 @@ async def task_graph(task_id: int, request: Request, page: Annotated[dict, Depen
 @router.get('/tasks/{task_id}/nodes/{node_id}')
 async def task_node(task_id: int, node_id: int, request: Request):
     return await reader(request).node_detail(task_id, node_id)
-
-
-@router.get('/tasks/{task_id}/intents/{intent_id}/history')
-async def task_history(task_id: int, intent_id: int, request: Request, after_id: AfterID = 0, limit: Annotated[int, Query(ge=1, le=100)] = 100):
-    return await reader(request).history(task_id, intent_id, after_id=after_id, limit=limit)
-
-
-@router.get('/tasks/{task_id}/history')
-async def all_task_history(task_id: int, request: Request, after_id: AfterID = 0, limit: Annotated[int, Query(ge=1, le=100)] = 100):
-    return await reader(request).history(task_id, after_id=after_id, limit=limit)
