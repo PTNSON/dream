@@ -97,4 +97,4 @@ Artifacts QA nằm ngoài source tại thư mục visualization của thread hi�
 
 ### Điều chỉnh hàng KPI sau review
 
-Năm ô KPI dùng Card/CardHeader/CardContent có sẵn, theo cấu trúc stat cards được đối chiếu từ Weaver. Chỉ hàng này được thu gọn (~93–97px trên desktop), bỏ shadow và khoảng trống dư; nhãn trung tính, màu ở số phụ. Khi không có snapshot, không hiển thị severity giả hoặc —/—. Responsive riêng 5/3/2 cột, căn cùng cao độ số trên mobile. TypeScript và Playwright populated/empty/offline, bốn kích thước màn hình đạt. Không đổi logic/data hoặc các panel đã chốt.
+Năm ô KPI dùng Card/CardHeader/CardContent có sẵn, theo cấu trúc stat cards tiêu chuẩn. Chỉ hàng này được thu gọn (~93–97px trên desktop), bỏ shadow và khoảng trống dư; nhãn trung tính, màu ở số phụ. Khi không có snapshot, không hiển thị severity giả hoặc —/—. Responsive riêng 5/3/2 cột, căn cùng cao độ số trên mobile. TypeScript và Playwright populated/empty/offline, bốn kích thước màn hình đạt. Không đổi logic/data hoặc các panel đã chốt.

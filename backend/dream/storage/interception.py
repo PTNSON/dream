@@ -208,10 +208,10 @@ class Interception:
             """, approval_id, 'allowed' if action == 'allow' else 'denied', action)
 
 
-# --- Weaver-parity built-in safety rules -------------------------------------
-# Ported verbatim from ScopeWeaver's seedDefaultInterceptRules (v1/v2/v3). All are
-# tool_input / regex / deny, with the per-rule timeout disabled. Go's regexp is the
-# RE2 engine re2 uses here, so the patterns transfer unchanged. Each ships as a
+# --- Built-in safety rules -----------------------------------------------------
+# All built-in rules are
+# tool_input / regex / deny, with the per-rule timeout disabled. Patterns are RE2
+# regexes (matched with re2). Each ships as a
 # [Built-in] rule the user can disable or delete in the UI; the seed runs once
 # (flag-gated) so those edits are never resurrected. The data-exfil pipe rule ships
 # DISABLED — its curl/wget/nc pipe pattern mis-fires on legitimate reverse-shell and

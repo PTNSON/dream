@@ -47,7 +47,7 @@ Invoke-RestMethod -Method Post -Uri "http://localhost:8000/api/tasks/$taskId/sto
 - Lệnh đang chạy bị hủy; shell tool dùng cơ chế dọn process đã có. Công việc có thể đã
   gây tác động trước khi nhận lệnh hủy; Pause không rollback target.
 - Intent bị ngắt khi pause trở lại frontier với `_resume_pending`; intent đã hoàn tất hoặc
-  bị dừng thủ công trước đó không bị mở lại. Worker dùng checkpoint và quy tắc Weaver
+  bị dừng thủ công trước đó không bị mở lại. Worker dùng checkpoint và quy tắc resume
   đã triển khai: bỏ batch cuối thiếu kết quả, thêm `Continue execution.`, không tự replay
   pending tool. Model vẫn có thể quyết định gọi lại thao tác.
 - Pause giữ deadline của toàn task nếu đã được cấu hình. Intent bị ngắt bắt đầu một
@@ -88,25 +88,6 @@ vẫn được bộ điều phối registry phục vụ. Resume tự tiếp tụ
 replay phiên custom/Reporter trigger bị ngắt và không tạo bảo đảm exactly-once. Có thể chạy
 lại Reporter/custom có chủ đích sau khi xem lịch sử. Control một task CLI trực tiếp dựa trên
 heartbeat/cooperative cancellation; watchdog subprocess chỉ có ở managed task.
-
-## Đối chiếu Weaver
-
-Source local `d999b19c0221680ffb32d84592510d820babafd4`:
-
-- `server/task_control.go::applyTaskControlWithCause` và `server/manager.go::ApplyTaskPause`:
-  pause lưu trạng thái và rút hàng chờ; resume chỉ nhận task paused qua admission chung.
-- `server/engine.go::Pause`, `Resume` và nhánh `taskExecutionPaused` của Worker:
-  hủy lượt đang chạy, giữ transcript, trả intent về frontier. Dream làm tương ứng qua
-  checkpoint và subprocess, không giữ Engine loops trong RAM khi paused.
-- `agent/taskclock.go`: deadline tuyệt đối được truyền xuống từng lượt. Dream tiếp tục
-  giữ deadline đã lưu, không reset khi Resume.
-- Với task có deadline dương, Weaver vẫn chạy deadline coordinator khi đang Pause và
-  có thể chốt timeout ngay. Dream dừng process khi Pause nên chốt timeout lúc Resume;
-  đây là khác biệt còn lại. Khi deadline mặc định là 0, nhánh này không phát sinh.
-- Public task-control action của Weaver được đọc ở đây là `pause|resume`. `Engine.StopTask`
-  dùng khi dọn Engine, không đồng nghĩa Weaver có đúng endpoint `/stop` và status `stopped`
-  như Dream. Stop terminal trong gói này là điều chỉnh theo API đã đề xuất và được người
-  dùng yêu cầu; chưa port batch/intent control, MainAgent hoặc terminal rerun.
 
 ## Kiểm chứng
 

@@ -1,8 +1,8 @@
 # Exploration graph UI polish — 2026-11-06
 
 Scope: existing software workspace, Exploration paths and its node inspector only.
-Read Weaver's `web/src/components/exploration-graph.tsx` and graph tab. Both projects
-already use React Flow; Weaver's useful differences are presentation-time digest
+Read a reference `exploration-graph.tsx` and graph tab. Both projects
+already use React Flow; the useful differences are presentation-time digest
 contraction, source-first causal layers and position preservation. No UI library
 replacement or additional application dependency was necessary.
 

@@ -17,7 +17,7 @@ Không có bước yêu cầu người dùng review/ack tool dang dở trước 
 | 5. Jobs | Reporter một finding/cả task và Retester qua API; idempotency, trạng thái, progress, cancel, exact session links, orphan recovery. |
 | 6. Kiểm thử | HTTP thật: tạo/chạy/pause/resume, evidence/report/retest, tải file, SSE disconnect/reconnect, kill/restart backend giữa Reporter và Retester, rồi Stop task khác. |
 
-Đây là hoàn thành phạm vi backend sáu bước, không phải chứng nhận mọi tính năng Weaver
+Đây là hoàn thành phạm vi backend sáu bước, không phải chứng nhận mọi tính năng mở rộng
 đã được port 100%. Các mode MainAgent/Auto/Pentest, task nguồn và model failover trong
 roadmap rộng hơn là hạng mục khác; UI cũng chưa được xây trong lượt này.
 
@@ -159,11 +159,11 @@ Deadline/intent budget đã bắt đầu vẫn giữ nguyên; downtime/paused ti
 
 ## Kiểm chứng và đối chiếu
 
-Đã đối chiếu local Weaver `d999b19c0221680ffb32d84592510d820babafd4`:
+Đã đối chiếu mã nguồn tham chiếu `d999b19c0221680ffb32d84592510d820babafd4`:
 `server/server.go` activity SSE/cursor/replay và report export, `server/finding_retests.go`
 enqueue/reuse active retest/notes/status, cùng task admission/control đã đối chiếu trước.
 Dream dùng PG outbox cho cross-process live updates thay broadcaster trong server, và
-manual jobs chung cho Reporter/Retester thay conversation runtime của Weaver. Cách tính
+manual jobs chung cho Reporter/Retester thay conversation runtime của dự án tham chiếu. Cách tính
 coverage, checkpoint continuation và proof contracts của Dream được giữ nguyên.
 
 `test_application_api.py` chạy uvicorn thật với lifespan/services/HTTP routes và model

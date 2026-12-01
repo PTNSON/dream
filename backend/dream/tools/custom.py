@@ -161,7 +161,7 @@ def _build(store, intent_id, workdir, row: dict, http_caller) -> StructuredTool:
 
 def make_custom_tools(store, intent_id: Optional[int], workdir: str, rows) -> list:
     # kind='shell' rows are non-callable CLI hints (surfaced in the Bash tool's description),
-    # not tools — skip them here, mirroring Weaver's customTools().
+    # not tools — skip them here.
     enabled = [r for r in (rows or []) if r.get("enabled", True) and r.get("kind") != "shell"]
     if not enabled:
         return []

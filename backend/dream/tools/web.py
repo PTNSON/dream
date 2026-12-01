@@ -1,8 +1,8 @@
 """Web tools — WebRequest (+ optional web_search), plus the scope-checked HTTP engine.
 
 WebRequest sends a scope-checked HTTP request of any method (GET/POST/PUT/PATCH/DELETE/...)
-for page retrieval, targeted probing and exploitation (restored over Weaver's Bash-only model,
-which hurt intent throughput: curl runs under the 300s shell kill). make_http_caller still backs
+for page retrieval, targeted probing and exploitation (a curl-only model hurt intent
+throughput: curl runs under the 300s shell kill). make_http_caller still backs
 operator-defined http custom tools.
 Every request:
   - is SCOPE-CHECKED: every hop must match the task's typed scope (empty scope refuses);
@@ -93,7 +93,7 @@ async def _scoped_do(store, intent_id: Optional[int], workdir: str, method: str,
 
 def make_http_caller(store, intent_id: Optional[int], workdir: str):
     """Scope-checked arbitrary-method HTTP caller for operator-defined http custom tools.
-    Not a model-facing tool: Weaver exposes no http_request tool — arbitrary HTTP goes through
+    Not a model-facing tool on its own: other arbitrary HTTP goes through
     Bash/curl or a custom http tool, both still gated (Guard / this module's scope engine)."""
     async def caller(method: str, url: str, headers: Optional[dict] = None,
                      body: Optional[str] = None, params: Optional[dict] = None) -> dict:

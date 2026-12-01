@@ -97,7 +97,7 @@ class Engine:
         self._planner_task: asyncio.Task | None = None
         self._infra_failures = 0
         self._infra_tripped = False
-        # Background cold-graph compaction (Weaver minor/major): maintain runs sync per
+        # Background cold-graph compaction (minor/major): maintain runs sync per
         # round; the LLM fold runs off the hot path, one at a time, with a cooldown.
         self._compactor = ColdCompactor(
             store, params=ColdParams(r=CONFIG.cold_fold_rounds, k=max(2, CONFIG.cold_fold_min)),
@@ -445,7 +445,7 @@ class Engine:
     async def _complete_goals(self) -> bool:
         if not await self.store.complete_if_goals_met():
             return False
-        # Match Weaver: save success, close admission and cancel active workers
+        # Save success, close admission and cancel active workers
         # immediately, without waiting for the frontier or the terminal poll.
         self._stop_execution("all goals met")
         log.info("task %s complete (all goals met)", self.store.exp_id)
@@ -565,7 +565,7 @@ class Engine:
 
         self._round = await self.store.bump_round()
         # cold-graph: sync maintain (stamp/clear hot-cold) before we read the overview, then
-        # trigger background LLM compaction (Weaver minor/major) off the planner hot path.
+        # trigger background LLM compaction (minor/major) off the planner hot path.
         try:
             stats = await self.store.cold_maintain(
                 self._round, CONFIG.cold_fold_rounds, CONFIG.cold_fold_min, CONFIG.cold_fold_max)

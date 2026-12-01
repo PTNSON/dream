@@ -4,7 +4,7 @@ Ngày triển khai: 2026-10-31. Bản áp dụng: `C:\Users\MKhang\Desktop\dream
 
 ## Mục tiêu và phạm vi
 
-Agent phải đọc được nguồn gốc của một hướng kiểm thử và những kết quả đã ghi, rồi dùng một node bằng chứng hợp lệ để chứng minh goal. Gói này xử lý phần đầu của C06/C09/C11 trong audit core. Không đánh dấu toàn bộ các nhóm đó đạt parity với Weaver.
+Agent phải đọc được nguồn gốc của một hướng kiểm thử và những kết quả đã ghi, rồi dùng một node bằng chứng hợp lệ để chứng minh goal. Gói này xử lý phần đầu của C06/C09/C11 trong audit core. Không đánh dấu toàn bộ các nhóm đó đã hoàn chỉnh.
 
 ## Goal proof
 
@@ -77,4 +77,4 @@ Chạy toàn bộ suite bằng Python của `.venv` với `DREAM_TEST_PG_DSN` tr
 
 Các gate chính: missing/invalid proof; sai task/kind/state; rollback khi lỗi cạnh; hai proof đồng thời; finding parents; lineage loại cạnh sai task; frontier nhiều hơn sample; trace hơn 50 steps với cursor; full detail; literal search; isolation theo task/intent/step; StructuredTool schema và một Planner LangGraph thật dùng model kịch bản để đọc context rồi prove goal.
 
-Test scripted model xác nhận luồng tool/data hoạt động, không đo chất lượng suy luận của model thật hoặc chứng nhận parity toàn bộ Weaver.
+Test scripted model xác nhận luồng tool/data hoạt động, không đo chất lượng suy luận của model thật hoặc chứng nhận toàn bộ tính năng.

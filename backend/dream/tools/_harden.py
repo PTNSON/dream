@@ -1,10 +1,10 @@
 """harden() — wrap every tool so an exception becomes an ordinary tool error returned to
 the model, never an unhandled crash that kills the whole worker run.
 
-Mirrors ScopeWeaver's guardPanic (applied to every tool the agent can reach): a bad tool
+Applied to every tool the agent can reach: a bad tool
 call should cost one step + an error message the model can react to, not the entire intent.
 
-It also applies ScopeWeaver's actool.Capture valve: every tool result is bounded by
+It also applies an output valve: every tool result is bounded by
 CONFIG.tool_output_chars. An over-limit result is spilled full to cmd-output/ with a
 head+pointer (read_file recovers the rest), so no single tool — even one that forgets to
 spill its own body — can dump an unbounded payload into the agent's context.
@@ -21,7 +21,7 @@ from ..execution import tool_block_reason
 def _cap_output(result, name: str, workdir):
     """Bound one tool result. Under the limit it is returned unchanged (type preserved);
     over the limit it becomes a capped string — spilled full when a workdir is available,
-    otherwise a head+tail cut (Weaver Capture without a ToolOutputDir)."""
+    otherwise a head+tail cut."""
     if isinstance(result, str):
         text = result
     else:

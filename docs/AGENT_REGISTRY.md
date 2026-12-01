@@ -7,22 +7,6 @@ Chưa xây màn hình UI; API đã dùng cấu hình để chạy agent thật.
 > Có thể tải JSONL đầy đủ cho task hoặc conversation qua API có token; xem
 > [JSONL_HISTORY.md](JSONL_HISTORY.md). Đây là export history PG, không thay checkpoint.
 
-## Đối chiếu Weaver trước triển khai
-
-Checkout `d999b19c`:
-
-| Phần | Weaver đã đọc | Dream |
-| --- | --- | --- |
-| Agent/prompt | `db/config.go`, `server/server.go`: CreateAgent, prompt versions, agent APIs | Custom key/name/description, enabled, bảo vệ builtin, prompt history/reset và expected_revision |
-| Runtime | `agent/assembly.go`, `server/assembly.go`: AugmentTools/ToolResolve | Chọn prompt/profile/tools/skills/MCP lúc invocation bắt đầu; giữ Worker mandate/constraints |
-| Model | `server/task_llm.go`: agent binding ưu tiên | Agent profile → conversation profile → global env; chưa task profile chain/failover/quota |
-| MCP | `server/mcpdiscover.go` | MCP SDK 1.26.0, stdio/http/sse, discovery cache, call/timeout/cleanup |
-| Custom chat | `agent/chat.go`, `server/conversations.go` | Hội thoại nhiều lượt, checkpoint/history PostgreSQL, workspace riêng hoặc gắn task |
-| Trigger | `db/triggers.go`, `server/triggers.go`, `server/conversations.go`, `server/orchestration.go` | Finding/task/tool/interval events, filters/message, DB jobs và giới hạn parallel |
-
-SDK được kiểm theo [README tag v1.26.0](https://github.com/modelcontextprotocol/python-sdk/blob/v1.26.0/README.md),
-không suy chữ ký API v1 từ tài liệu main/v2.
-
 ## Khởi chạy
 
 Đặt `DREAM_API_TOKEN` dài/ngẫu nhiên trong `.env`. Endpoint quản lý/chạy agent yêu
@@ -124,7 +108,7 @@ probe phải gắn task có phạm vi cho phép. Builtin roles vẫn chạy qua 
 Reporter/Retester; chat endpoint dành cho custom agents.
 
 History/checkpoint giữ qua nhiều lượt. Tail tool thiếu kết quả bị bỏ theo chính sách
-resume Weaver đã dùng trong Dream; lượt mới tiếp tục, không cần ack/gate mới, không
+resume đã dùng trong Dream; lượt mới tiếp tục, không cần ack/gate mới, không
 bảo đảm exactly-once với external effects. Một task có một owner; task đang bị CLI/
 process khác giữ trả 409. Custom logs có phase conversation:<uuid>; replay chỉ đọc
 phase đó. API shutdown hủy/drain run trước đóng pool. Processor nhận diện conversation
@@ -149,7 +133,7 @@ trước created_at mới; jobs đã xếp dùng cấu hình lúc được chạ
 
 max_parallel=1 chạy tuần tự, >1 cho trigger jobs cùng agent song song; đây chưa phải
 global LLM concurrency cap. Mỗi fire có custom conversation riêng, chưa merge by_task/
-all như Weaver. Tool events là tool_end của builtin ngoài Reporter, bỏ event do
+all. Tool events là tool_end của builtin ngoài Reporter, bỏ event do
 custom/Reporter sinh để tránh tự gọi lặp. Tool_end không tự chứng minh nghiệp vụ thành công.
 
 Queued jobs tồn tại qua restart. Job bị ngắt sau claim được ghi interrupted, không

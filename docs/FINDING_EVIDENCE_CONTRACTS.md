@@ -8,33 +8,6 @@ Không thay coverage, tự chạy probe hoặc chứng nhận nội dung lỗ h�
 > [GOAL_REPORT_COMPLETION.md](GOAL_REPORT_COMPLETION.md). Phần mô tả chưa port report
 > freshness bên dưới giữ mốc triển khai binding ban đầu; không còn là trạng thái hiện tại.
 
-> Bổ sung sau đối chiếu toàn hệ thống cùng ngày: constant findingTrafficGuidance
-> không phải toàn bộ hướng dẫn runtime Weaver. `agent/finding_workflow.go` còn cho
-> Reporter kiểm/bind traffic trước report khi bật setting, được server assembly đọc
-> với default false. Dream hiện không có feature toggle hoặc quyền bind của Reporter.
-> Snapshot/immediate refs đã cùng nguyên tắc, nhưng workflow này chưa port. Xem
-> [báo cáo đối chiếu toàn bộ](WEAVER_IMPLEMENTATION_REVIEW_2026-11-03.md).
-
-## Đối chiếu Weaver trước khi triển khai
-
-Đã đọc bản local `C:/Users/MKhang/Desktop/weaver/scopeweaver`:
-
-| Phần | Weaver | Dream trong gói này |
-| --- | --- | --- |
-| Worker | `agent/finding_recorder.go::findingTrafficGuidance`: traffic_refs tùy chọn, đọc bản ghi trước, không đoán/probe lại chỉ để có capture | Giữ nguyên nguyên tắc, không bắt mọi finding phải có HTTP binding |
-| Ref và vai trò | `db/finding_traffic.go::NormalizeTrafficRefs`, `ValidTrafficRole`: traffic_id, baseline/proof/verification/supporting, note, bỏ trùng và giữ ref đầu | Cùng traffic_refs/role/note và bỏ trùng; ID của Dream là bigint thay vì chuỗi |
-| Snapshot độc lập | `evidence/store.go::prepare`, `writeBody`, `verifyFile`: copy byte HTTP ra blob file, hash nội dung, metadata PostgreSQL | Copy JSON HTTP/command đã lưu vào PostgreSQL, SHA-256 của snapshot và nguồn/task; không có blob file |
-| Lưu nguyên khối | `RecordFindingTx`, `AddFindingTrafficTx`: finding, graph, anchors và bindings cùng transaction | Finding, yields, anchors, snapshots và bindings cùng transaction |
-| Thứ tự/version | Binding position, evidence_version tăng khi thêm snapshot | Giữ thứ tự refs, append, tăng version một lần khi batch thêm binding |
-| Đọc theo finding | `FindingTrafficTx`, `get_finding_traffic`: index và snapshot detail | `get_finding_evidence`: index có cursor hoặc snapshot đầy đủ theo binding_id |
-| Non-HTTP | Giữ command output/logs trong evidence/PoC khi thiếu HTTP | trace_refs đóng băng output lệnh trong activity; đây là thích ứng riêng của Dream |
-| Chưa port | Sửa/xóa/reorder binding, report_evidence_version, archive/export blob, GC | Chỉ append/đọc/export và version nền tảng; report freshness là bước sau |
-
-Giống về cách chọn/giữ bằng chứng, không giống mọi chi tiết lưu trữ. Dream chỉ giữ
-bản đã capture: HTTP body có giới hạn 50.000 ký tự ở tool/proxy; log và tên lệnh cũng
-có giới hạn sẵn. Không gọi snapshot này là raw wire capture đầy đủ. Cần đối chiếu lại
-nếu dùng checkout Weaver khác.
-
 ## Worker ghi finding
 
 Ví dụ tham số `report_finding` (ID chỉ là ví dụ):
@@ -59,7 +32,7 @@ Ref xác định nguồn bản ghi; model vẫn phải đánh giá nó chứng m
 
 - Omit/null hoặc [] không tạo binding, không kế thừa traffic từ intent. Thiếu capture,
   non-HTTP hoặc không có match thì giữ PoC/output và nêu giới hạn; không probe lại chỉ
-  để có bản ghi. Finding không có ref vẫn lưu được như Weaver.
+  để có bản ghi. Finding không có ref vẫn lưu được.
 - Mỗi mảng giữ thứ tự khai báo; trong batch HTTP đứng trước command, batch sau append
   phía cuối. Đây không tự suy thời gian xen kẽ HTTP/shell; Reporter phải đọc timestamp/trace.
 - Role mặc định supporting. Ref trùng giữ role/note đầu; snapshot link đã có không bị

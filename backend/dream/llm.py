@@ -4,8 +4,8 @@ create_react_agent needs a chat model that still exposes bind_tools, so we must 
 model in Runnable combinators (.with_retry / .with_fallbacks both hide bind_tools). Transient
 retries are configured on the model itself via max_retries.
 
-Request shaping mirrors ScopeWeaver (which keeps a thinking model like DeepSeek-Flash cheap):
-  - max_tokens caps each reply's output (ScopeWeaver default 8192) — the main token-bloat lever;
+Request shaping (keeps a thinking model like DeepSeek-Flash cheap):
+  - max_tokens caps each reply's output (default 8192) — the main token-bloat lever;
   - reasoning_effort (optional) controls how much a thinking model reasons.
 
 DeepSeek (OpenAI-compatible):
@@ -64,7 +64,7 @@ def get_model():
 
 
 def get_compaction_model():
-    """Model for cold-graph compression (ScopeWeaver compaction.go §4): same provider/model
+    """Model for cold-graph compression: same provider/model
     the agent runs on, but a pure summarization step — output capped at 1500 tokens and
     thinking disabled (reasoning_effort omitted) so it stays cheap."""
     global _compaction_model

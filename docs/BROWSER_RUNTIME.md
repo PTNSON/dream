@@ -88,6 +88,6 @@ SPA, state restore, CLI named sessions, cleanup, scope/traffic và Worker tool b
 Kết quả ở `out/verification/browser-result.json` và `browser-verification.log`.
 Không xóa hay dùng lại database Task thật.
 
-Skill/reference được chuyển từ `scopeweaver/skills/playwright-cli` theo yêu cầu,
+Skill/reference playwright-cli được bổ sung theo yêu cầu,
 giữ bản LICENSE AGPL-3.0 của nguồn trong thư mục skill và bổ sung hướng dẫn Dream.
 Các package Microsoft Playwright giữ giấy phép Apache-2.0 của upstream.

@@ -30,7 +30,7 @@ RUN_COMMAND_DESC = ("Run a shell command in the working dir (authorized targets 
 
 # Shell-hint catalog: non-callable declarations of the CLI tools installed in the backend
 # image. Seeded into registry_custom_tools as kind="shell" (DB-editable, bound per agent) and
-# appended to run_command's description at assembly — the Weaver kind="shell" model. The
+# appended to run_command's description at assembly. The
 # flags/paths themselves live in the matching skill, not here.
 _HINT_PREAMBLE = (
     "These specialized CLI tools are installed and run directly via the Bash tool (one "

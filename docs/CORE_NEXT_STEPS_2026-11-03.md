@@ -46,7 +46,7 @@ dựa trên source hiện tại; các mục ghi chưa làm không phải tính n
 > thay đổi cách đếm và phân loại nội dung Fact. Xem [GOAL_REPORT_COMPLETION.md](GOAL_REPORT_COMPLETION.md).
 > Các cập nhật phía dưới là lịch sử từng mốc; không đọc chúng như trạng thái mới nhất.
 
-> **Cập nhật liên kết bằng chứng, 2026-11-03:** Đã đối chiếu Weaver và thêm optional
+> **Cập nhật liên kết bằng chứng, 2026-11-03:** Đã đối chiếu dự án tham chiếu và thêm optional
 > traffic_refs, trace_refs cho command, snapshot/binding có order/version cùng transaction
 > với finding; Worker append, Reporter/Retester đọc copy đã lưu, export giữ bằng chứng.
 > Xem [FINDING_EVIDENCE_CONTRACTS.md](FINDING_EVIDENCE_CONTRACTS.md) cho điểm giống/khác.
@@ -60,7 +60,7 @@ dựa trên source hiện tại; các mục ghi chưa làm không phải tính n
 
 > **Cập nhật mục 2, 2026-11-03:** Đã có PostgreSQL checkpoint, owner/fence, deadline
 > persisted và CLI `--resume` cho task mới. Theo yêu cầu người dùng, đã thay review/skip
-> bằng cách Weaver: bỏ tail tool thiếu kết quả, thêm `Continue execution.` để model tiếp tục.
+> theo cách giữ hội thoại: bỏ tail tool thiếu kết quả, thêm `Continue execution.` để model tiếp tục.
 > Pending task không tự replay; model vẫn có thể chọn lại thao tác. Đã thử kill process thật.
 > Xem [TASK_RECOVERY.md](TASK_RECOVERY.md) cho phạm vi/giới hạn. Chưa có pause/resume
 > API hoặc chuyển đổi task/checkpoint legacy. Mục tiếp theo là bằng chứng/Retester/report.
@@ -114,7 +114,7 @@ phiên đang sở hữu task và lý do kết thúc. Bổ sung đường CLI ch�
 
 - Nhận diện intent `running` mất worker; giữ nguyên Fact/Finding đã commit.
 - Chặn hai process cùng chạy một task và chặn worker cũ ghi sau khi mất quyền sở hữu.
-- Xử lý tool bị ngắt theo Weaver: giữ hội thoại đầy đủ, bỏ batch cuối thiếu kết quả,
+- Xử lý tool bị ngắt: giữ hội thoại đầy đủ, bỏ batch cuối thiếu kết quả,
   cho model tiếp tục; không có bước review/skip trong luồng resume. Model có thể chọn
   lại thao tác; resume không bảo đảm network side effect exactly-once.
 - Không tự cấp lại toàn bộ thời gian, đổi task timeout thành achieved hoặc chạy
@@ -164,8 +164,8 @@ integration tests không chứng nhận model tìm được nhiều lỗ hổng 
 ## Phần mở rộng sau các mục trên
 
 Tool/skill pentest chuyên dụng; registry bật/tắt tool theo agent; MCP và browser;
-profile/retry/failover cho model; MainAgent và các chế độ Auto/Pentest như Weaver.
-Nếu mục tiêu là port toàn bộ Weaver thì các mục này còn cần đối chiếu riêng. Không
+profile/retry/failover cho model; MainAgent và các chế độ Auto/Pentest mở rộng.
+Nếu mục tiêu là bổ sung toàn bộ các chế độ đó thì các mục này còn cần đối chiếu riêng. Không
 cần triển khai hết chúng để có core CLI/API đủ dùng cho một Front End ban đầu.
 
 ## Kiểm tra Docker đã thực hiện ngày 2026-11-03

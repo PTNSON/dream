@@ -1,7 +1,7 @@
-"""ColdCompactor — background cold-node compression (port of ScopeWeaver agent/compaction.go).
+"""ColdCompactor — background cold-node compression.
 
 Ties the pure algorithms (storage/coldgraph_algo.py) to the store (storage/coldgraph.py)
-and the LLM. Two modes, exactly like Weaver:
+and the LLM. Two modes:
 
   maintain — cheap, synchronous, once per planner round (store.cold_maintain): stamp/clear
              hot/cold. Never calls the LLM. The engine does this before reading the overview.
@@ -13,7 +13,7 @@ and the LLM. Two modes, exactly like Weaver:
 Concurrency: one compaction per task at a time, >=cooldown between runs, and a commit-time
 liveness recheck drops any member that revived while the body was being generated so a
 digest never covers a hot node. The background task outlives the planner round (its writes
-are not gated by the round's budget), mirroring Weaver's context.WithoutCancel.
+are not gated by the round's budget).
 """
 from __future__ import annotations
 
@@ -114,7 +114,7 @@ class ColdCompactor:
         self._task = asyncio.create_task(self._run(need_major), name=f"coldcomp-{self._store.exp_id}")
 
     async def _run(self, need_major: bool) -> None:
-        # Outlive the planner round: a fresh, unrestricted scope (Weaver WithoutCancel) and
+        # Outlive the planner round: a fresh, unrestricted scope and
         # our own hard timeout, so compaction is never cut by the round's budget.
         try:
             with execution_scope(None):

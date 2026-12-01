@@ -1,4 +1,4 @@
-# Execution limits aligned with Weaver — 2026-11-06
+# Execution limits — 2026-11-06
 
 Update 2026-11-13: the default Worker run limit is now 0 (unlimited).
 The earlier 1200-second live verification below records the 2026-11-06 state.
@@ -6,8 +6,8 @@ The local `.env` also sets the whole-task deadline to 0. Existing task deadlines
 already saved in PostgreSQL remain explicit task budgets.
 On the next database startup, a one-time registry migration clears run and step
 limits from existing builtin agents. It does not reset later operator changes.
-This unlimited Worker default is a deliberate difference from Weaver, whose builtin
-Worker defaults to 1200 seconds per run; Weaver also accepts 0 for unlimited runs.
+This unlimited Worker default is a deliberate choice; a common builtin
+Worker default is 1200 seconds per run, and 0 is also accepted for unlimited runs.
 
 The local API was still launched with smoke-test overrides: a 300-second whole-task
 deadline, 120-second agent runs, 32 steps and reduced model output/retries. All six
@@ -18,7 +18,7 @@ was unrelated to provider-account balance.
 
 ## Compared source
 
-In the local Weaver checkout:
+In the reference checkout:
 
 - `server/server.go`, `createTaskReq.TimeoutSeconds`: zero/omitted is unlimited.
 - `agent/planner.go`: no independent Planner wall-clock cutoff; an explicit task
@@ -39,7 +39,7 @@ Dream now defaults to:
 
 Positive task/run/step limits still work. Pause, Stop, cancellation, per-tool
 timeouts, scope restrictions and bounded settlement remain in effect. This change
-aligns execution limits; it does not claim full Weaver engine parity.
+aligns execution limits; it does not claim a full engine rewrite.
 
 Zero is supported end to end: registry DTO validation, idempotent database CHECK
 migration, runtime timeout contexts, Planner scheduling and conversation controls.

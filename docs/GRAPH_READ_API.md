@@ -31,7 +31,7 @@ Cả ba graph có `after_id=0`, `node_limit=100`, `edge_cursor` tùy chọn và
 - Asset có `type`, `q`. Search trên canonical key là substring literal, không diễn giải `%`
   hoặc `_` thành wildcard. Giữ các node cha cần thiết dù chúng không khớp bộ lọc.
 - Các type asset hỗ trợ: root_domain, subdomain, ip, service, endpoint. Chưa port app/company
-  coverage node kiểu Weaver. Exploration có đủ các kind của schema Dream.
+  coverage node mở rộng. Exploration có đủ các kind của schema Dream.
 
 Ví dụ response rút gọn:
 
@@ -129,26 +129,6 @@ theo cặp session_id/run_id, không nhầm với tool_call_id của model. Ch�
 thực sự trả về, không suy diễn hidden thinking. Session summary vẫn giới hạn 100 bản gần nhất
 với cờ `session_summaries_truncated`; event stream được tải đủ qua cursor. Snapshot JSONL
 toàn lịch sử vẫn dùng các route đã có trong [JSONL_HISTORY.md](JSONL_HISTORY.md).
-
-## Đối chiếu Weaver và phần chưa port
-
-Đã đọc local ScopeWeaver `d999b19c0221680ffb32d84592510d820babafd4`:
-
-- `server/server.go::explorationGraph/explorationNodes`: nodes+edges và node/hàng xóm để
-  dựng UI. Weaver graph overview giới hạn Nodes(2000)/Edges(5000); Dream thêm hai cursor và
-  endpoint nodes có giới hạn mỗi trang. Đây là API tương ứng, không copy nguyên DTO/URL.
-- `taskCoverageGraph/taskAssetRefs`, `db/task_scope.go::BuildCoverageGraph`,
-  `db/task_assets_context.go`: asset hierarchy/tested/scope và references cho drawer.
-  Dream giữ mẫu số/Fact-or-Finding của mình theo yêu cầu, không dùng coverage Weaver.
-- `web/.../_tabs/graph-tab.tsx`, `coverage-graph-tab.tsx`: hai view task. Asset Graph tổng
-  quát là API được người dùng yêu cầu bổ sung cho Dream; không tuyên bố Weaver có cùng
-  global graph endpoint/UI. Dữ liệu global asset dùng nguồn PostgreSQL đã có.
-
-Dream chưa gộp direct source task như Weaver; graph task chỉ chứa dữ liệu của chính task.
-Đã bổ sung live SSE, full traffic/evidence/report và job Reporter/Retester API trong
-[gói hoàn tất sáu bước](CORE_API_COMPLETION_2026-11-04.md). Chưa có UI/G6/layout, ETag,
-sửa graph/attach asset qua API hoặc snapshot bất biến qua nhiều request. Chưa benchmark
-kho asset rất lớn. Graph readers không đổi quyền tool, coverage hoặc model/prompt.
 
 ## Kiểm thử
 

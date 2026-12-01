@@ -39,7 +39,7 @@ _ENV: dict[str, str] = {}
 # Hosts whose MITM interception failed for a proxy/protocol reason. Connections to them
 # are tunneled transparently (fail-open) so the request still reaches the target —
 # unrecorded — instead of being killed. Scope checks still run first, so passthrough
-# never lets an out-of-scope request through. Process-lifetime, like Weaver's pass set.
+# never lets an out-of-scope request through. Process-lifetime pass set.
 _PASSTHROUGH: set[str] = set()
 _PASSTHROUGH_CAUSE = (
     'head request', 'http2', 'http/2', 'protocol error', 'protocol_error',

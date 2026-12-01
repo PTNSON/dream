@@ -80,7 +80,7 @@ lỗi và không hứa có bản ghi kết luận; kết quả staged chưa đư
 
 Log operator vẫn best-effort. Kết quả đã ghi thực sự có thể dùng làm proof; việc không
 thấy log không chứng minh request chưa gửi. Không dựng checkpoint/replay từ log và
-không thay policy resume Worker theo Weaver vừa triển khai.
+không thay policy resume Worker vừa triển khai.
 
 ## Dữ liệu và báo cáo
 
@@ -99,19 +99,3 @@ viết lại khi finding đổi trạng thái; đó là phần tiếp theo của
 hoặc định nghĩa coverage ở lượt này. `cannot_confirm` giữ nguyên một finding từng
 dismissed; nó không chứng nhận finding hiện vẫn fixed.
 
-## Đối chiếu Weaver và kiểm chứng
-
-Weaver local `agent/retester.go::RetesterDefaultPrompt` yêu cầu môi trường/đăng nhập/
-điều kiện tương đương và đối chứng hoạt động trước fixed; lỗi quyền, target, WAF hoặc
-thiếu bằng chứng phải inconclusive. Dream giữ tên verdict sẵn có là cannot_confirm/
-reproducible. Dream bổ sung kiểm ID kết quả thực tế để thực hiện hợp đồng trong kế
-hoạch core; không tuyên bố Weaver có cùng schema hoặc mọi kiểm tra backend này.
-Việc re-confirm khi tái hiện lại là yêu cầu riêng trong kế hoạch Dream; prompt Weaver
-đã đối chiếu chỉ nói verdict fixed tự cập nhật disposition, verdict khác giữ nguyên.
-
-`tests/test_retest.py` dùng PostgreSQL riêng, LangGraph/callbacks thật và model lập
-trình sẵn. HTTPX MockTransport trả dữ liệu fixture, không gửi request target/provider.
-Kiểm fixed/reproducible, mất target/auth/server error, thiếu probe, nguồn proof khác
-phiên/task, verdict trùng, pending, rollback, timeout/cancel/error sau khi lưu yêu cầu,
-log session không tạo được, không gọi conclude và Markdown/JSON export.
-Kết quả chạy và việc dọn test được ghi trong entry tương ứng ở CHANGE_TRACKING.md.

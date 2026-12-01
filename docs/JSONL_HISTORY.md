@@ -4,18 +4,6 @@ Ngày 2026-11-03, `dream#2/dream`. JSONB đã có trong PostgreSQL (`agent_event
 Gói này thêm xuất JSONL để xem/tra cứu/chuyển lịch sử theo task, intent hoặc session.
 PostgreSQL vẫn là nguồn chính, checkpoint/resume giữ nguyên; không đổi coverage.
 
-## Đối chiếu Weaver trước triển khai
-
-Đọc Weaver checkout `d999b19c`: `server/task_llm.go` tạo transcript store ở thư mục
-`transcripts`; `agent/worker.go` và `agent/chat.go` gắn Transcript/SessionID và gọi
-Resume; `agent/capture.go` ghi activity riêng, ghép tool_use/tool_result bằng ToolUseID.
-Weaver dùng Norma v0.4.3. Đó là conversation persistence của runtime, không chỉ export.
-
-Dream thích ứng bằng export operator events có cấu trúc từ PG, giữ cả session,
-model request/response, tool start/end/error và ID nguồn. Không khẳng định schema
-JSONL của Dream tương thích Norma, không dùng file này làm checkpoint hay đưa tự
-động vào context của agent khác. Không chuyển mọi câu trả lời tự do thành JSON schema.
-
 ## CLI
 
 Chạy từ thư mục dự án, thay task #12 bằng ID thực tế:

@@ -40,9 +40,9 @@ báo; prompt Goals đã cập nhật để dùng `url`/`host_port` khi người 
 Regex fallback chỉ áp dụng nếu Goals chưa khai báo scope, không phải bộ hiểu mọi
 câu cho phép/cấm trong ngôn ngữ tự nhiên.
 
-Snapshot Weaver đã audit có `db/task_scope.go::stripHostPort` chủ động loại port
+Một snapshot tham chiếu đã audit có `stripHostPort` chủ động loại port
 khỏi task scope. Dream giữ port URL để tôn trọng target đã chỉ định; không tuyên bố
-quy tắc này giống Weaver hoàn toàn.
+áp dụng quy tắc loại bỏ port đó.
 
 ## Coverage
 

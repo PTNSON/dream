@@ -15,7 +15,7 @@ They require DREAM_API_TOKEN. Task creation/admission routes live in api.tasks;
 Pause/Resume/Stop use durable DB commands. api.graphs exposes authenticated task graphs
 and node details. api.data and api.operations provide complete read/export and manual
 Reporter/Retester job endpoints. UI and additional
-Weaver-specific orchestration modes are separate work.
+orchestration modes are separate work.
 """
 from __future__ import annotations
 

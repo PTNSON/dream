@@ -1,6 +1,6 @@
 # MainAgent và kết quả từ task nguồn
 
-Triển khai trong **`dream#2/dream`**. Weaver được dùng để đối chiếu vai trò MainAgent,
+Triển khai trong **`dream#2/dream`**. Một dự án tham chiếu được dùng để đối chiếu vai trò MainAgent,
 lưu từng hội thoại, chỉ đạo worker/planner và direct-source context. Dream giữ kiến trúc
 Python/LangGraph, PostgreSQL outbox và subprocess/task hiện có; không port Go hay đổi coverage.
 
@@ -144,7 +144,7 @@ Intent mới có thể dựa vào Fact/Finding confirmed của nguồn. Dream l�
 `payload.source_parents` (node_id/source_task_id), không chèn cạnh lệch exploration vào
 graph local. Goal mới có thể được chứng minh bằng Fact/Finding confirmed nguồn; proof giữ
 `source_task_id`. Các đường mutation report/retest/evidence vẫn chỉ nhận node local.
-Đây là khác biệt lưu trữ có chủ đích với Weaver, giữ các invariant graph Dream hiện có.
+Đây là khác biệt lưu trữ có chủ đích, giữ các invariant graph Dream hiện có.
 
 **Coverage không đổi:** `_coverage` chỉ đếm anchor của task hiện tại và scope policy hiện tại.
 Đọc hoặc chứng minh goal từ nguồn không tạo anchor, không đưa scope/asset nguồn vào mẫu số,

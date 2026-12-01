@@ -4,7 +4,7 @@
 Phần 2 giữ bằng chứng lỗi ban đầu và ghi rõ cách khắc phục bên dưới. Các điều kiện
 ID/DTO/approval ở phần 3 vẫn cần làm theo màn hình/phạm vi triển khai. Những tính năng
 như model failover, Pentest agent chuyên biệt và token streaming có thể phát triển sau;
-không cần đợi đủ mọi tính năng của Weaver mới bắt đầu UI Dream.
+không cần đợi đủ mọi tính năng mở rộng mới bắt đầu UI Dream.
 
 **Phạm vi đã chốt với người dùng:** Dream phục vụ nội bộ; giai đoạn này không xây
 đăng nhập, tài khoản, JWT hay phân quyền và không coi CR-04 là việc chặn UI. Ưu tiên
@@ -107,9 +107,9 @@ Hợp đồng chi tiết: [task manager](TASK_MANAGER.md), [task control](TASK_C
 | --- | --- |
 | Model failover, quota/cost, giới hạn LLM chung | Đã có profile theo agent và retries; chưa có failover chain, budget token/cost bền vững hay semaphore cho toàn bộ loại agent. Task/manual operations/chat có giới hạn riêng; không diễn giải DREAM_MAX_OPERATIONS thành trần chung mọi lời gọi LLM. Bổ sung trước khi chạy quy mô lớn hoặc bán theo quota. |
 | Token streaming | SSE và lịch sử model/tool đã đủ làm tiến độ thực thi; streaming từng token là mở rộng UX, cần contract delta/final/reconnect riêng. |
-| Auto/Pentest chuyên biệt như Weaver | Không cần để vận hành Goals → Planner → Workers. Registry/custom agents là nền mở rộng; Pentest agent phụ cần hợp đồng chạy/job, tool/scope, quyền ghi và coexistence rõ ràng nếu bổ sung sau. Không gắn nhãn một conversation thành một orchestration mode đã hoàn chỉnh. |
+| Auto/Pentest chuyên biệt bổ sung | Không cần để vận hành Goals → Planner → Workers. Registry/custom agents là nền mở rộng; Pentest agent phụ cần hợp đồng chạy/job, tool/scope, quyền ghi và coexistence rõ ràng nếu bổ sung sau. Không gắn nhãn một conversation thành một orchestration mode đã hoàn chỉnh. |
 | Retention/archive/GC, vận hành quy mô lớn | Chưa có policy tổng thể cho event/log/traffic/artifact hoặc dashboard metrics/alerts. Làm sau UI MVP local; cần xử lý trước khi vận hành dài hạn với dữ liệu lớn. Không xóa evidence đang được binding/proof tham chiếu. |
-| Compaction bằng model, context nâng cao | Hiện có history trimming và cold-graph digest. LLM summarization, tìm kiếm ngữ nghĩa, source snapshot/pinning hoặc nguồn đệ quy là tính năng thêm; không phải lỗi vì chưa giống Weaver. |
+| Compaction bằng model, context nâng cao | Hiện có history trimming và cold-graph digest. LLM summarization, tìm kiếm ngữ nghĩa, source snapshot/pinning hoặc nguồn đệ quy là tính năng thêm; không phải lỗi vì chưa bổ sung. |
 | Nhiều người dùng, project/tenant, RBAC | Shared-token local deployment chưa cần. Phải thiết kế core phân quyền/cách ly dữ liệu trước khi thêm UI nhiều tài khoản; chỉ login ở frontend không đủ. |
 
 ## 5. Quy tắc UI cần giữ để không làm sai nghĩa core

@@ -258,7 +258,7 @@ CREATE TABLE IF NOT EXISTS agent_events (
 );
 CREATE INDEX IF NOT EXISTS idx_agent_events_session ON agent_events(session_id,id);
 
--- The ScopeWeaver-era asset graph (companies/assets/anchors/task_scope/asset blocks) was replaced
+-- The old asset graph (companies/assets/anchors/task_scope/asset blocks) was replaced
 -- by Web ASM below: scope lives on asm_targets, surface on asm_exposures. Drop it on upgrade.
 DROP TABLE IF EXISTS exploration_anchors, task_scope, asset_edges, assets, company_scope, companies,
     asset_block_rules CASCADE;
@@ -539,7 +539,7 @@ CREATE TABLE IF NOT EXISTS registry_agent_skills (
     agent_key TEXT REFERENCES registry_agents(key) ON DELETE CASCADE,
     skill_name TEXT NOT NULL, PRIMARY KEY(agent_key,skill_name)
 );
--- CUSTOM TOOLS — operator-defined tools in ONE table (Weaver parity: a single `tools`
+-- CUSTOM TOOLS — operator-defined tools in ONE table (a single `tools`
 -- concept with a `kind`). kind='shell' is a non-callable CLI hint appended to run_command's
 -- description at assembly (flags/paths live in the matching skill); command/script/http are
 -- callable, authored in the System UI and bound per agent, each run through an existing safety

@@ -1,10 +1,9 @@
 # Web Attack Surface Management (Web ASM)
 
-Replaces the ScopeWeaver-era asset graph (companies, assets, anchors, `task_scope`, asset blocks).
+Replaces the earlier asset graph (companies, assets, anchors, `task_scope`, asset blocks).
 A campaign (task) attacks one web application. Its **target** defines the authorized scope; a
 **pre-scan** maps the target's surface into scored **exposures**; the planner opens exploit
 branches on the riskiest exposures; worker results flow back into each exposure's status.
-Spec: [`SPEC.md`](../SPEC.md) · tasks: [`tasks/todo.md`](../tasks/todo.md).
 
 ## Data model (`backend/schema.sql`)
 

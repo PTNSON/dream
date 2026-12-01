@@ -49,9 +49,9 @@ async def verify_owner():
 
 
 def worker_resume_input(messages):
-    """Resume like Weaver: keep complete conversation, discard an unfinished tail.
+    """Resume: keep complete conversation, discard an unfinished tail.
 
-    LangGraph may persist individual parallel tool results, unlike Weaver's batch
+    LangGraph may persist individual parallel tool results rather than one batch
     transcript. Treat that tail as one batch: retain it only if all calls have a
     result. Historical checkpoints/operator logs remain untouched.
     A fresh graph input starts at the model hook instead of replaying pending tools.
@@ -199,7 +199,7 @@ class TaskOwner:
                         "UPDATE exploration_nodes SET state='open',owner=NULL,completed_at=NULL,blocked_reason=NULL, "
                         "payload=payload || '{\"_resume_pending\":true}'::jsonb WHERE id=ANY($1::bigint[])", self.candidates)
                     # Older builds parked uncertain tools here. Resume now follows
-                    # Weaver; keep the column for schema compatibility, not a UI gate.
+                    # the full-conversation policy; keep the column for schema compatibility, not a UI gate.
                     await self.conn.execute('UPDATE task_runtime SET review_ids=\'{}\' WHERE exploration_id=$1', self.store.exp_id)
                     await self.conn.execute(
                         "UPDATE agent_sessions SET state='interrupted',log_complete=false,ended_at=now() "

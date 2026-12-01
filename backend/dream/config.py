@@ -27,7 +27,7 @@ class Config:
     llm_api_key: str = os.environ.get("DREAM_LLM_API_KEY", "")
     # Transient-error retries on the model (passed as max_retries to init_chat_model).
     model_retries: int = int(os.environ.get("DREAM_MODEL_RETRIES", "2"))
-    # Cap output tokens PER REPLY (ScopeWeaver uses 8192). Bounds reasoning models so each
+    # Cap output tokens PER REPLY (default 8192). Bounds reasoning models so each
     # call can't emit unbounded thinking. 0 = no cap. This is the main token-bloat lever.
     max_output_tokens: int = int(os.environ.get("DREAM_MAX_OUTPUT_TOKENS", "8192"))
     # Reasoning intensity for thinking models (DeepSeek/OpenAI): "", "low", "medium", "high".
@@ -45,10 +45,10 @@ class Config:
     debounce_seconds: float = float(os.environ.get("DREAM_DEBOUNCE", "0.8"))
     # Heartbeat: periodic fallback planner wake even with no edge signal.
     heartbeat_seconds: float = float(os.environ.get("DREAM_HEARTBEAT", "600"))
-    # Optional per-agent step cap. Zero means unlimited, matching ScopeWeaver.
+    # Optional per-agent step cap. Zero means unlimited.
     max_turns: int = int(os.environ.get("DREAM_MAX_TURNS", "0"))
 
-    # Deadline + settlement (ScopeWeaver's budget model: cut by WALL CLOCK, not step count).
+    # Deadline + settlement (budget model: cut by WALL CLOCK, not step count).
     # Whole-task wall-clock budget in seconds (0 = unlimited). On expiry the engine stops
     # dispatching new intents and drives a final settlement round. Hard outer stop.
     deadline_seconds: float = float(os.environ.get("DREAM_DEADLINE", "0"))
@@ -66,17 +66,17 @@ class Config:
     # Compaction: approximate token budget before the pre-model hook trims history.
     compaction_tokens: int = int(os.environ.get("DREAM_COMPACTION_TOKENS", "30000"))
 
-    # Context-size levers (ScopeWeaver parity). Overview: total text budget for the
+    # Context-size levers. Overview: total text budget for the
     # graph_overview snapshot handed to planner/worker; long node fields are capped and
-    # the whole snapshot is bounded (Weaver relatedOverviewTotalTextRunes = 48_000).
+    # the whole snapshot is bounded (default 48_000 chars).
     # Full node content stays available on demand via node_detail.
     overview_text_budget: int = int(os.environ.get("DREAM_OVERVIEW_BUDGET", "48000"))
     # Universal tool-output valve: any tool result longer than this many chars is spilled
-    # full to cmd-output/ with a head+pointer (Weaver actool.Capture default = 30_000), so
+    # full to cmd-output/ with a head+pointer (default 30_000), so
     # no single tool can dump an unbounded payload into the agent's context.
     tool_output_chars: int = int(os.environ.get("DREAM_TOOL_OUTPUT_CHARS", "30000"))
 
-    # Cold-graph digest (ScopeWeaver cold-digest §7). R: planner rounds a settled node must
+    # Cold-graph digest. R: planner rounds a settled node must
     # stay continuously cold before it is eligible to fold. K: min connected block size to
     # fold (2 skips only degenerate singletons). max: cap on members folded per background run.
     cold_fold_rounds: int = int(os.environ.get("DREAM_COLD_ROUNDS", "2"))

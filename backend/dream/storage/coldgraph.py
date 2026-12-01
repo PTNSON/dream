@@ -1,4 +1,4 @@
-"""ColdGraphMixin — persistence for cold-node compression (port of ScopeWeaver db/digest.go).
+"""ColdGraphMixin — persistence for cold-node compression.
 
 As a task runs, settled nodes (terminal intents, confirmed facts) go "cold". Once they
 have been cold for a few planner rounds they are FOLDED into a `digest` node (a compact

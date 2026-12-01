@@ -2,7 +2,7 @@
 
 ## Packaging
 
-Compared the local Weaver Compose and Dockerfile: Weaver builds its frontend into
+Compared a reference Compose and Dockerfile: that reference builds its frontend into
 the Go application image and starts the app after PostgreSQL is healthy. Dream has
 a Next.js server-side API bridge, so it packages a standalone Next.js web image
 alongside its Python API image rather than exporting static HTML.

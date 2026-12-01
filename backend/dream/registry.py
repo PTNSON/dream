@@ -49,7 +49,7 @@ class BindingsInput(Input):
 
 
 class CustomToolInput(Input):
-    # One input for all Weaver kinds. kind='shell' is a non-callable CLI hint whose key is a
+    # One input for all custom-tool kinds. kind='shell' is a non-callable CLI hint whose key is a
     # free-form display label; the callable kinds need a strict identifier key.
     key: str = Field(min_length=1, max_length=120)
     description: str = Field(min_length=1, max_length=4000)

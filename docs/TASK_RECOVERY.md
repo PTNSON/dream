@@ -1,7 +1,7 @@
 # Chạy tiếp task sau khi Dream bị ngắt
 
 Triển khai 2026-11-03 cho `dream#2/dream`, mục 2 của kế hoạch core.
-Điều chỉnh cùng ngày theo yêu cầu người dùng: resume hội thoại theo cách Weaver,
+Điều chỉnh cùng ngày theo yêu cầu người dùng: resume hội thoại theo cách giữ nguyên lịch sử,
 không yêu cầu kiểm tra/skip thủ công khi tool chưa có kết quả.
 
 ## Cách dùng
@@ -50,12 +50,12 @@ Intent từng bị bản trước đưa vào `review_ids` được mở lại kh
 được dọn. Cột DB giữ lại để tương thích schema. Các deny constraint do người vận hành
 đã chủ động skip trước đây vẫn giữ nguyên, không tự xoá quyết định cũ.
 
-Đối chiếu: Weaver `db/exploration.go::ResetRunningIntents`,
+Đối chiếu dự án tham chiếu: `ResetRunningIntents`,
 `agent/worker.go::Resume` và Norma `v0.4.3`
 [`cleanResumed`](https://github.com/Autumn-27/norma/blob/v0.4.3/agentcore/agentcore.go#L361-L392).
-Dream dùng checkpoint PostgreSQL/LangGraph; không đổi sang định dạng JSONL của Weaver.
+Dream dùng checkpoint PostgreSQL/LangGraph; không đổi sang định dạng JSONL.
 Giống ở cách tiếp tục hội thoại và xử lý tool thiếu kết quả, không tuyên bố toàn bộ
-lifecycle/budget đã giống Weaver.
+lifecycle/budget đã giống dự án tham chiếu.
 
 ## Thời gian còn lại
 

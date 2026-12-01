@@ -37,6 +37,6 @@ See [backend.md](backend.md), [data.md](data.md), [dependencies.md](dependencies
 
 ## Safety
 - Guard (`dream/guard.py`): denylist + approve/deny/allow mode on run_command.
-- Interceptor (`dream/interception.py`): Weaver-parity built-in rules (storage/
+- Interceptor (`dream/interception.py`): built-in rules (storage/
   interception.py) evaluated before each tool call; asset blocking on discovery.
 - Recording proxy (`dream/proxy.py`, mitmproxy): captures tool traffic as evidence.

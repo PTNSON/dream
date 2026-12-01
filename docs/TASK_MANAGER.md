@@ -85,18 +85,6 @@ truyền vào subprocess như service CLI. Provider credential vẫn nằm trong
 Các lỗi validation trả 400/422, task đang bị process khác giữ trả 409; chưa chuẩn hóa mọi
 lỗi tài nguyên thiếu sang 404.
 
-## Đối chiếu Weaver
-
-Đọc source local ScopeWeaver `d999b19c0221680ffb32d84592510d820babafd4`:
-
-- `db/tasks.go` (`Enqueue`, `Dequeue`) và `db/task_queue_test.go`: persistent FIFO,
-  giữ bootstrap và thứ tự khi enqueue lặp. Dream làm tương ứng.
-- `server/goals.go` (`admitTaskWhen`, `reconcileConcurrency`) và `server/manager.go`:
-  chặn admission khi đủ slot. Dream dùng PG lock và subprocess cho phù hợp Python/proxy
-  global hiện tại; Weaver điều phối Engine trong server, không dùng cấu trúc subprocess này.
-- `server/task_control.go`: Weaver có pause/resume, task/intent control và batch control.
-  Gói này chưa port đầy đủ những route đó, chưa thêm MainAgent/Auto/Pentest hay terminal rerun.
-
 ## Kiểm thử và việc tiếp theo
 
 `backend/tests/test_task_manager.py` kiểm tra API/auth, FIFO/idempotency, rollback,
@@ -106,5 +94,5 @@ server loopback để kiểm tra listener thực cùng scope/redirect/CONNECT.
 Không gọi model provider hoặc Juice Shop để kiểm chứng gói này.
 
 Đã bổ sung task control, API đọc đầy đủ, SSE và manual jobs; xem
-[hoàn tất sáu bước](CORE_API_COMPLETION_2026-11-04.md). Batch/intent control theo Weaver
+[hoàn tất sáu bước](CORE_API_COMPLETION_2026-11-04.md). Batch/intent control
 là hạng mục ngoài sáu bước này, chưa port trong gói hiện tại.

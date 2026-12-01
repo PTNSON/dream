@@ -3,20 +3,6 @@
 Ngày 2026-11-03. Gói số 1 sau đối chiếu toàn hệ thống. Theo yêu cầu người dùng,
 **giữ nguyên coverage**: tập asset, Fact/Finding anchors, thang pct và scope không đổi.
 
-## Đã đối chiếu Weaver trước khi sửa
-
-Checkout `C:/Users/MKhang/Desktop/weaver/scopeweaver`, HEAD `d999b19c`:
-
-- `server/engine.go`, nhánh `case met`: lưu task `done`, gọi
-  `cancelExec(AbortGoalMet)` ngay; Worker dừng nhận intent của task terminal.
-- `db/finding_traffic.go`: `LockFindingEvidenceTx` khóa finding và so sánh version;
-  `SetFindingReportVersionByNodeID` lưu report cùng `report_evidence_version`.
-  Không truyền version thì dùng 0 khi chưa có bindings, -1 khi đã có bindings.
-- `agent/promptcatalog.go`, `ReporterDefaultPrompt`: truyền version đã thực sự đọc;
-  nếu conflict thì đọc lại và viết lại, không chỉ thay version rồi gửi bản cũ.
-- `agent/finding_workflow.go`: Reporter bind traffic là workflow riêng khi bật cờ;
-  gói này không tự thêm quyền bind hay bật tính năng đó trong Dream.
-
 ## Task kết thúc như thế nào
 
 `complete_if_goals_met` chỉ đổi task `open` thành `achieved` khi tồn tại goal và
@@ -34,7 +20,7 @@ trước thời điểm hoàn thành vẫn có thể tồn tại; Engine hủy n
 hiện có. Các Fact/Finding đã commit không bị xóa. Reporter đã xếp hàng vẫn được
 chờ trong timeout hiện có trước khi xuất report/đóng pool.
 
-Giữ tên trạng thái `achieved` của Dream thay vì `done` của Weaver. Giữ đường kết
+Giữ tên trạng thái `achieved` của Dream thay vì `done`. Giữ đường kết
 thúc task không có goal theo frontier và quy tắc deadline hiện có. Không thêm task
 nguồn, không nới kiểm tra `prove_goal`, không chỉnh stagnation trong gói này.
 
@@ -46,7 +32,7 @@ nên hai thao tác không thể xác nhận một bản cũ là dựa trên bằ
 
 - Truyền version đã đọc, đúng version hiện tại: lưu cả nội dung và version.
 - Version không khớp: từ chối, giữ nguyên report cũ. Reporter phải đọc và viết lại.
-- Bỏ version: tương thích Weaver, lưu 0 nếu evidence_version=0, ngược lại lưu -1.
+- Bỏ version: giữ tương thích, lưu 0 nếu evidence_version=0, ngược lại lưu -1.
   Không đoán version hiện tại để gắn cho nội dung chưa được xác nhận.
 - Report lịch sử có version NULL: giữ nguyên và đánh dấu chưa biết version;
   chạy lại schema không tự chứng nhận report lịch sử.
@@ -81,7 +67,7 @@ docker compose run --rm dream python -m dream.main --report-findings <task_id>
   lỗ hổng, remediation hoặc độ đầy đủ của việc đọc bằng chứng.
 - Không thêm binding mới thì nguồn traffic đổi/xóa không làm đổi version: snapshot
   đã đóng băng vẫn là bằng chứng được tham chiếu.
-- Hai report lưu với cùng evidence version vẫn theo lần ghi cuối, như Weaver;
+- Hai report lưu với cùng evidence version vẫn theo lần ghi cuối;
   chưa thêm report revision để chặn mọi kiểu ghi đè nội dung.
 - Không tự chạy Reporter mỗi lần append khi task đang chạy; chưa có durable report
   job queue. Người vận hành dùng CLI; resume có xếp lại khi auto-report bật.

@@ -8,7 +8,7 @@ from __future__ import annotations
 import os
 import uuid
 
-_HEAD = 30000  # chars shown inline before spilling (Weaver SDK default)
+_HEAD = 30000  # chars shown inline before spilling
 
 
 def spill(text: str, workdir: str, label: str) -> str:

@@ -1,6 +1,6 @@
-# Proxy và traffic của Dream sau đối chiếu Weaver
+# Proxy và traffic của Dream
 
-Ngày 21/11/2026. Bổ sung khả năng lưu và đọc traffic theo hướng Weaver, tiếp tục dùng PostgreSQL của Dream để giữ nguyên evidence ID, ranh giới task và hợp đồng finding/report hiện có.
+Ngày 21/11/2026. Bổ sung khả năng lưu và đọc traffic, tiếp tục dùng PostgreSQL của Dream để giữ nguyên evidence ID, ranh giới task và hợp đồng finding/report hiện có.
 
 ## Những khả năng đã triển khai
 
@@ -19,7 +19,7 @@ Ngày 21/11/2026. Bổ sung khả năng lưu và đọc traffic theo hướng We
 | Scope | Kiểm tra policy hiện hành trước mỗi request/CONNECT; lỗi/timeout đọc policy sẽ từ chối. Response của request đã được chuyển đi vẫn được ghi nếu scope thay đổi khi đang chờ. |
 | Upstream | Có `DREAM_PROXY_UPSTREAM` để nối tiếp qua một proxy HTTP(S) không có thông tin đăng nhập trong URL. Mặc định kết nối thẳng tới target. |
 
-Search lập nội dung từ headers và tối đa **4 MiB text giải mã của mỗi body**, tương tự giới hạn lập chỉ mục của Weaver; toàn bộ byte vẫn được giữ dù nằm ngoài phần tìm kiếm. Tìm chuỗi dùng PostgreSQL `ILIKE` có escape literal `%`/`_`, không yêu cầu extension hoặc quyền superuser. Chưa có chỉ mục trigram tương đương FTS của Weaver; cần đo và bổ sung chỉ mục khi traffic lớn.
+Search lập nội dung từ headers và tối đa **4 MiB text giải mã của mỗi body**, theo một giới hạn lập chỉ mục hợp lý; toàn bộ byte vẫn được giữ dù nằm ngoài phần tìm kiếm. Tìm chuỗi dùng PostgreSQL `ILIKE` có escape literal `%`/`_`, không yêu cầu extension hoặc quyền superuser. Chưa có chỉ mục trigram tương đương FTS đầy đủ; cần đo và bổ sung chỉ mục khi traffic lớn.
 
 ## Hợp đồng dữ liệu và khả năng tương thích
 
@@ -50,15 +50,6 @@ Các endpoint yêu cầu bearer token và trả `Cache-Control: no-store`. Front
 Các filter gồm `host`, `q`, `contains`, `body_contains`, `method`, `status=404|4xx`, `resp_min`, `resp_max`, `sort=id|time|status|size`, `order=asc|desc`, `page` từ 0 và `limit` tối đa 500. Export HAR áp dụng task/host, không mặc định áp các filter UI khác; tên nút trên UI chỉ rõ phạm vi này.
 
 `traffic_blob` nhận `hash`, `offset`, `length` từ capture metadata. Hash không tự cấp quyền đọc dữ liệu task khác. Kết quả Base64 giữ đúng byte kể cả khi ranh giới trang cắt giữa ký tự UTF-8; trường text chỉ là preview.
-
-## Những điểm chưa đồng nhất với Weaver
-
-- Weaver lưu traffic riêng với SQLite/FTS và file blob; Dream giữ mọi dữ liệu trong PostgreSQL.
-- Proxy Dream vẫn chạy theo task/process và flow proxy gắn ở cấp task, chưa có attribution chính xác tới Worker/intent. Đây không phải listener toàn cục để tự cấu hình mọi browser bên ngoài.
-- Không bật tự động bỏ MITM rồi cho tunnel đi qua khi lỗi HTTPS như nhánh passthrough của Weaver. Dream tiếp tục từ chối khi không kiểm tra được scope.
-- Không thêm SOCKS5 upstream, credential upstream, luồng hot/cold task archive và import archive của Weaver. HAR export không phải task archive import.
-- Interception/Approvals vẫn kiểm lệnh gọi tool; không biến thành trình sửa từng request trực tiếp như Burp Intercept.
-- Scope auto còn hiệu lực được coi là quyền bởi hợp đồng scope hiện có. Việc refresh policy không thay thế thay đổi riêng để xử lý quan hệ thu hồi scope auto đã nêu trong báo cáo rà soát.
 
 ## Kiểm chứng
 
