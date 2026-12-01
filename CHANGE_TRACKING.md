@@ -2,6 +2,14 @@
 
 Tài liệu này ghi lại mục tiêu, quyết định và kết quả kiểm chứng để người và AI tiếp tục công việc có ngữ cảnh. Đọc file này cùng hướng dẫn dự án trước khi sửa code. Sau mỗi thay đổi có ý nghĩa, thêm một mục mới: ngày, mục tiêu, file đã sửa, cách xử lý, kiểm thử và kết quả, giới hạn hoặc việc còn lại. Không đánh dấu hoàn thành khi chưa kiểm chứng; không ghi mật khẩu, token hoặc dữ liệu nhạy cảm. File này chỉ là nhật ký, không thay thế Git hay kiểm thử.
 
+## 2026-12-01 — Phân tích Guard (chưa sửa code)
+
+- **Hai lớp:** (1) `dream/guard.py` — chỉ cho `Bash`/tool lệnh tuỳ chỉnh: 8 mẫu chặn cứng + `DREAM_CMD_MODE` (`approve`/`deny`/`allow`); (2) rule chặn tool call (`dream/interception.py`, trang Guard) — gắn vào `ToolNode` của mọi agent, áp cho **mọi tool**; rule đầu tiên khớp (ưu tiên giảm dần) quyết định `allow`/`deny`/`ask`; lỗi đọc rule → chặn; `system_governance.intercept_tools` NULL = mọi tool bị kiểm tra.
+- **Duyệt hoạt động khi:** lớp 1 `approve` chỉ hỏi qua console khi chạy CLI; task chạy từ UI **tự từ chối mọi lệnh shell** (`task_process.py:120`) → compose đặt `allow`. Lớp 2 chỉ vào hàng chờ khi có rule `ask` khớp; agent chờ (poll 0,75 s), hết giờ theo `timeout_action` (mặc định deny), Pause/Stop huỷ yêu cầu.
+- **Rule mặc định:** 20 rule regex trên tool input, **tất cả `deny`, không có `ask`** → hàng chờ duyệt trống tới khi tự tạo rule `ask`; rule chặn gửi dữ liệu ra ngoài tắt sẵn; seed một lần (cờ `intercept-default-rules-v1`).
+- **Lỗ hổng (thử offline bằng `match_rule` + JSON như tool call thật):** chặn được `rm -rf`, `curl -X DELETE`, `DROP TABLE`; **lọt** `WebRequest` `method: DELETE` (mẫu `method\s*[:=]` không khớp JSON `"method":"DELETE"`), `curl --request=DELETE`, httpie `DELETE`, giấu lệnh bằng base64, `find -delete`, `shutil.rmtree`, `env | curl` ra ngoài, đọc `/proc/1/environ`.
+- **Đề xuất (chưa làm):** thêm rule `(?i)"method"\s*:\s*"DELETE"` và `--request[=\s]+DELETE` (sửa code thì cần cờ seed v2); tạo rule `ask` cho `Bash` khi thử mục tiêu thật; bật rule chống gửi ra ngoài; không để khoá API trong container chạy lệnh / giới hạn mạng ra. Guard là cổng chặn, không phải sandbox.
+
 ## 2026-11-30 — Lỗi resume task: lệch phiên bản thư viện
 
 - **Nguyên nhân:** checkpoint lưu kèm phiên bản `langgraph|langgraph-checkpoint|langchain-core`; resume từ chối nếu lệch (`checkpoints.py:27-28`). `requirements.txt` ghi `langchain-core>=0.3.0` nên build lại image (16:01 UTC) tự nâng 1.8.4 → 1.8.5, làm task 66–68 không resume được (`RecoveryRequired`, intent #3276). Không liên quan đợt dọn code.
